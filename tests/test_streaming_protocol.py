@@ -119,11 +119,12 @@ class TestProtocol(unittest.TestCase):
             "Ничьих не",
             "Ничьих не требуя похвал,",
         ])
+        d.stream = stream
         path, wav = new_wav("live.wav")
         try:
             chunks = [b"\x10\x00" * 1600] * 4
             for chunk in chunks:
-                d._process_chunk(1, wav, chunk, stream)
+                d._process_chunk(1, wav, chunk)
         finally:
             wav.close()
 
@@ -140,27 +141,29 @@ class TestProtocol(unittest.TestCase):
         d.state = "recording"
         d._publish("recording", "", 1)
         stream = FakeStream(["Ничьих не", "Ничьих не требуя"])
+        d.stream = stream
         path, wav = new_wav("trailing.wav")
         try:
-            d._process_chunk(1, wav, b"\x10\x00" * 1600, stream)
+            d._process_chunk(1, wav, b"\x10\x00" * 1600)
             self.assertEqual(read_json()["text"], "Ничьих не")
-            d._process_chunk(1, wav, b"\x10\x00" * 1600, stream)
+            d._process_chunk(1, wav, b"\x10\x00" * 1600)
             self.assertEqual(read_json()["text"], "Ничьих не требуя")
         finally:
             wav.close()
 
-    def test_shorter_prefix_does_not_shrink_plaque(self):
+    def test_shorter_current_text_replaces_plaque(self):
         d = self.daemon
         d.session = 1
         d.state = "recording"
         d._publish("recording", "", 1)
         stream = FakeStream(["Ничьих не требуя", "Ничьих не"])
+        d.stream = stream
         path, wav = new_wav("shrink.wav")
         try:
-            d._process_chunk(1, wav, b"\x10\x00" * 1600, stream)
+            d._process_chunk(1, wav, b"\x10\x00" * 1600)
             self.assertEqual(read_json()["text"], "Ничьих не требуя")
-            d._process_chunk(1, wav, b"\x10\x00" * 1600, stream)
-            self.assertEqual(read_json()["text"], "Ничьих не требуя")
+            d._process_chunk(1, wav, b"\x10\x00" * 1600)
+            self.assertEqual(read_json()["text"], "Ничьих не")
         finally:
             wav.close()
 
@@ -169,10 +172,10 @@ class TestProtocol(unittest.TestCase):
         d.session = 2
         d.state = "recording"
         d._publish("recording", "", 2)
-        stream = FakeStream(["старое"])
+        d.stream = FakeStream(["старое"])
         path, wav = new_wav("stale.wav")
         try:
-            d._process_chunk(1, wav, b"\x10\x00" * 1600, stream)
+            d._process_chunk(1, wav, b"\x10\x00" * 1600)
         finally:
             wav.close()
         self.assertNotEqual(read_json()["text"], "старое")
@@ -206,9 +209,10 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(inserted, [])
 
         # A late chunk from the cancelled reader must not revive the plaque.
+        d.stream = FakeStream(["поздно"])
         late_path, late_wav = new_wav("late.wav")
         try:
-            d._process_chunk(5, late_wav, b"\x10\x00" * 1600, FakeStream(["поздно"]))
+            d._process_chunk(5, late_wav, b"\x10\x00" * 1600)
         finally:
             late_wav.close()
         self.assertEqual(read_json()["state"], "idle")
@@ -223,8 +227,9 @@ class TestProtocol(unittest.TestCase):
         d._stop.set()  # stop/cancel flag must not cut the drain short
         payload = b"\x10\x00" * 3200
         path = daemon_module.RUNTIME_DIR / "drain.wav"
+        d.stream = FakeStream(["конец"])
 
-        d._reader_loop(1, FakeDrainProc(payload), path, FakeStream(["конец"]))
+        d._reader_loop(1, FakeDrainProc(payload), path)
 
         with wave.open(str(path), "rb") as wav:
             self.assertEqual(wav.getnframes(), len(payload) // 2)
@@ -235,7 +240,7 @@ class TestProtocol(unittest.TestCase):
         d = self.daemon
         d.session = 20
         path = daemon_module.RUNTIME_DIR / "never.wav"
-        d._reader_loop(19, FakeDrainProc(b"\x00\x00" * 100), path, FakeStream(["нет"]))
+        d._reader_loop(19, FakeDrainProc(b"\x00\x00" * 100), path)
 
         self.assertFalse(path.exists())
 
@@ -287,7 +292,7 @@ class TestProtocol(unittest.TestCase):
             wav.setnchannels(1)
             wav.setsampwidth(2)
             wav.setframerate(16000)
-            d._process_chunk(12, wav, b"\x10\x00" * 1600, FakeStream(["нет"]))
+            d._process_chunk(12, wav, b"\x10\x00" * 1600)
         self.assertEqual(reopened.stat().st_size, 44)  # header only
 
     def test_finalize_inserts_once_and_removes_wav(self):

@@ -18,11 +18,11 @@ import sys
 import threading
 import time
 import wave
+from collections import deque
 from pathlib import Path
 
 from config import ConfigError, load_config
-from audio_edit import build_kept_wav
-from phrases import PhraseTracker
+from undo_text import cut_last_clause
 
 APP = "gigaam-dictation"
 RUNTIME_DIR = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / APP
@@ -34,6 +34,9 @@ STATE_JSON = RUNTIME_DIR / "state.json"
 SAMPLE_RATE = 16000
 STREAM_CONTEXT_MS = 160
 READ_CHUNK_BYTES = SAMPLE_RATE // 10 * 2  # 100 ms of mono s16le
+RECENT_PCM_BYTES = SAMPLE_RATE * 2 * 1200 // 1000   # ~1200 ms
+WARM_PCM_BYTES = SAMPLE_RATE * 2 * 800 // 1000       # ~800 ms
+WARM_CHUNK_BYTES = 3200                             # 100 ms
 
 
 def recorder_command(source: str, seconds: float) -> list[str]:
@@ -149,21 +152,25 @@ class Daemon:
         self.reader: threading.Thread | None = None
         self.audio_path: Path | None = None
         self.peak = 0
-        self._partial_text = ""
-        self.phrase_lock = threading.Lock()
-        self.phrases = self._new_phrase_tracker()
+        self.stream = None
+        self._base_text = ""
+        self._replay_skip = 0
+        self._undo_used = False
+        self._recent_pcm: deque[bytes] = deque()
+        self._recent_bytes = 0
         self._published_text = ""
         self.model = None
 
-    def _new_phrase_tracker(self) -> PhraseTracker:
-        return PhraseTracker(
-            sample_rate=SAMPLE_RATE,
-            pause_ms=int(self.cfg["audio"].get("phrase_pause_ms", 800)),
-            rms_threshold=int(self.cfg["audio"].get("phrase_rms_threshold", 300)),
-            noise_ratio=float(self.cfg["audio"].get("phrase_noise_ratio", 2.5)),
-            split=str(self.cfg["audio"].get("phrase_split", "punctuation")),
-            fallback_ms=int(self.cfg["audio"].get("phrase_fallback_ms", 2500)),
-        )
+    @staticmethod
+    def _normalize_text(raw) -> str:
+        if isinstance(raw, dict):
+            raw = raw.get("e2e") or raw.get("") or next(iter(raw.values()), "")
+        return str(raw or "").rstrip("\ufffd").rstrip()
+
+    def visible_text(self) -> str:
+        raw = self.stream.current_text() if self.stream is not None else ""
+        text = self._normalize_text(raw)[self._replay_skip:]
+        return (self._base_text + text).strip()
 
     # ---------- published state ----------
     def _write_files(self, state: str, text: str, session: int) -> None:
@@ -280,13 +287,14 @@ class Daemon:
         session = self.session
         self.state = "recording"
         self.peak = 0
-        self._partial_text = ""
-        with self.phrase_lock:
-            self.phrases.reset()
-            self.phrases = self._new_phrase_tracker()
-            self._published_text = ""
+        self._base_text = ""
+        self._replay_skip = 0
+        self._undo_used = False
+        self._published_text = ""
+        self._recent_pcm.clear()
+        self._recent_bytes = 0
         self.audio_path = RUNTIME_DIR / f"rec-{int(time.time() * 1000)}-{session}.wav"
-        stream = self._make_stream()
+        self.stream = self._make_stream()
         source = self.cfg["audio"]["source"]
         max_s = int(self.cfg["audio"]["max_seconds"])
         cmd = recorder_command(source, max_s)
@@ -298,7 +306,7 @@ class Daemon:
         self.recorder = proc
         self.reader = threading.Thread(
             target=self._reader_loop,
-            args=(session, proc, self.audio_path, stream),
+            args=(session, proc, self.audio_path),
             name=f"gigaam-reader-{session}",
             daemon=True,
         )
@@ -309,7 +317,7 @@ class Daemon:
         if self.cfg["feedback"]["notifications"]:
             notify("Слушаю…", "Нажмите хоткей ещё раз, чтобы вставить текст", "media-record", 2000)
 
-    def _reader_loop(self, session: int, proc: subprocess.Popen, path: Path, stream) -> None:
+    def _reader_loop(self, session: int, proc: subprocess.Popen, path: Path) -> None:
         try:
             if session != self.session:
                 return  # cancelled before the reader started: do not create a WAV
@@ -323,7 +331,7 @@ class Daemon:
                     data = proc.stdout.read(READ_CHUNK_BYTES) if proc.stdout else b""
                     if not data:
                         break
-                    self._process_chunk(session, wav, data, stream)
+                    self._process_chunk(session, wav, data)
         except Exception:
             log.exception("audio reader failed")
         finally:
@@ -340,7 +348,7 @@ class Daemon:
             return
         path.unlink(missing_ok=True)
 
-    def _process_chunk(self, session: int, wav: wave.Wave_write, data: bytes, stream) -> None:
+    def _process_chunk(self, session: int, wav: wave.Wave_write, data: bytes) -> None:
         """Write one PCM chunk, track its peak, feed the decoder, publish the full text."""
         import numpy as np
         import torch
@@ -352,22 +360,20 @@ class Daemon:
         if not data:
             return
         wav.writeframes(data)
+        self._recent_pcm.append(data)
+        self._recent_bytes += len(data)
+        while self._recent_bytes > RECENT_PCM_BYTES and self._recent_pcm:
+            removed = self._recent_pcm.popleft()
+            self._recent_bytes -= len(removed)
+
         samples = np.frombuffer(data, dtype="<i2")
         if samples.size:
             peak = int(np.abs(samples.astype(np.int32)).max())
             if peak > self.peak:
                 self.peak = peak
+        stream = self.stream
         if stream is None or self.state != "recording":
             return
-        with self.phrase_lock:
-            completed = self.phrases.observe(samples, self._partial_text)
-            floor = self.phrases.noise_floor
-        for phrase in completed:
-            log.info(
-                "phrase %d completed: start=%d end=%d rms_floor=%.0f text_len=%d text=%r",
-                phrase.index, phrase.start, phrase.end, floor, len(phrase.text),
-                phrase.text[:60],
-            )
         waveform = torch.from_numpy(samples.astype(np.float32) / 32768.0)
         try:
             with self.model_lock:
@@ -376,81 +382,77 @@ class Daemon:
         except Exception:
             log.exception("streaming step failed")
             return
-        if isinstance(text, dict):
-            text = text.get("e2e") or next(iter(text.values()))
-        text = text.rstrip("\ufffd").rstrip()
-        with self.phrase_lock:
-            if not text or text == self._partial_text:
-                return
-            if (self._partial_text and len(text) < len(self._partial_text)
-                    and self._partial_text.startswith(text)):
-                return  # a shorter prefix must not shrink the plaque
-            self._partial_text = text
-            if self.phrases.active is None and not self.phrases.completed:
-                visible = text
-            else:
-                visible = self.phrases.visible_text(text)
-            if visible == self._published_text:
-                return
-            self._published_text = visible
-            self._publish_partial(session, visible)
+        text = self._normalize_text(text)
+        visible = (self._base_text + text[self._replay_skip:]).strip()
+        if visible == self._published_text:
+            return
+        self._published_text = visible
+        self._publish_partial(session, visible)
+
 
     def undo_phrase(self) -> str:
-        with self.phrase_lock:
+        with self.lock:
             if self.state != "recording":
                 log.info("undo: not_recording")
                 return "not_recording"
-            session = self.session
-            baseline = self._published_text
-            current = self.phrases.delete_current(self._partial_text)
-            if current is not None:
-                visible = self.phrases.visible_text(self._partial_text)
-                if visible != baseline:
-                    self._published_text = visible
-                    self._publish_partial(session, visible)
-                    log.info("undo: deleted current phrase %d (%d..%d)",
-                             current.index, current.start, current.end)
-                    return "deleted"
-            deleted = None
-            while True:
-                phrase = self.phrases.delete_last_completed()
-                if phrase is None:
-                    break
-                deleted = phrase
-                visible = self.phrases.visible_text(self._partial_text)
-                if visible != baseline:
-                    break
-                # The decoder was late: the phrase had no text. Keep deleting
-                # older completed phrases until the visible text changes.
-            if deleted is None and current is not None:
-                # The current phrase had no visible text but was still removed.
-                visible = self.phrases.visible_text(self._partial_text)
-                self._published_text = visible
-                self._publish_partial(session, visible)
-                log.info("undo: deleted current phrase %d (%d..%d)",
-                         current.index, current.start, current.end)
-                return "deleted"
-            if deleted is None:
+            visible = self.visible_text()
+            if not visible:
                 log.info("undo: no_phrase")
                 return "no_phrase"
-            visible = self.phrases.visible_text(self._partial_text)
-            self._published_text = visible
-            self._publish_partial(session, visible)
-            log.info("undo: deleted phrase %d (%d..%d)",
-                     deleted.index, deleted.start, deleted.end)
-        return "deleted"
+            cut = cut_last_clause(visible)
+            if cut == visible:
+                log.info("undo: no_phrase")
+                return "no_phrase"
+            self._base_text = cut
+            self._undo_used = True
+            self.stream = self._make_stream()
+            self._replay_skip = 0
+            if self.stream is not None:
+                self._warm_stream(self.stream)
+            session = self.session
+            self._published_text = cut
+            self._publish_partial(session, self.visible_text())
+            log.info("undo: cut to %r (was %r)", cut[:60], visible[:60])
+            return "deleted"
+
+    def _warm_stream(self, stream) -> None:
+        """Replay the last ~800 ms into a fresh stream and skip its text."""
+        import numpy as np
+        import torch
+
+        pcm = b"".join(self._recent_pcm)[-WARM_PCM_BYTES:]
+        for start in range(0, len(pcm), WARM_CHUNK_BYTES):
+            chunk = pcm[start:start + WARM_CHUNK_BYTES]
+            if len(chunk) % 2:
+                chunk = chunk[:-1]
+            if not chunk:
+                continue
+            samples = np.frombuffer(chunk, dtype="<i2")
+            waveform = torch.from_numpy(samples.astype(np.float32) / 32768.0)
+            try:
+                with self.model_lock:
+                    stream.transcribe_partial(waveform)
+            except Exception:
+                log.exception("stream warmup failed")
+                break
+        try:
+            self._replay_skip = len(self._normalize_text(stream.current_text()))
+        except Exception:
+            log.exception("cannot read warm stream text")
+            self._replay_skip = 0
 
     def _begin_finalize(self) -> None:
         session = self.session
         self.state = "transcribing"
-        with self.phrase_lock:
-            deleted_ranges = self.phrases.deleted_ranges()
+        undo_used = self._undo_used
+        pending_text = self.visible_text()
         self._publish("transcribing", "", session)
         if self.cfg["feedback"]["sounds"]:
             play("stop")
         thread = threading.Thread(
             target=self._finalize_session,
-            args=(session, self.recorder, self.reader, self.audio_path, deleted_ranges),
+            args=(session, self.recorder, self.reader, self.audio_path,
+                  undo_used, pending_text),
             name=f"gigaam-finalize-{session}",
             daemon=True,
         )
@@ -480,8 +482,7 @@ class Daemon:
         self._publish("idle", "", session)
 
     def _finalize_session(self, session: int, proc, reader, path: Path | None,
-                          deleted_ranges=None) -> None:
-        edited: Path | None = None
+                          undo_used: bool = False, pending_text: str = "") -> None:
         try:
             self._stop_ffmpeg(proc)
             if reader is not None:
@@ -497,6 +498,31 @@ class Daemon:
                 if self.cfg["feedback"]["sounds"]:
                     play("error")
                 return
+            if undo_used:
+                text = pending_text
+                if self.stream is not None:
+                    try:
+                        with self.model_lock:
+                            self.stream.flush()
+                    except Exception:
+                        log.exception("stream flush failed")
+                    text = self.visible_text()
+                if session != self.session:
+                    return
+                text = text.strip()
+                if not text:
+                    self._finish(session)
+                    self.flash_state("empty")
+                    if self.cfg["feedback"]["notifications"]:
+                        notify("GigaAM", "Ничего не распознано", "dialog-warning")
+                    if self.cfg["feedback"]["sounds"]:
+                        play("error")
+                    return
+                log.info("inserted undo text (%d chars)", len(text))
+                self._finish(session)
+                if session == self.session:
+                    self.insert_text(text)
+                return
             if path is None or not path.exists() or path.stat().st_size < 2000:
                 self._finish(session)
                 self.flash_state("empty")
@@ -506,48 +532,7 @@ class Daemon:
                     play("error")
                 return
             threshold = int(self.cfg["audio"].get("silence_threshold", 50))
-            audio_path = path
-            if deleted_ranges:
-                edited = path.with_name(path.stem + "-edited.wav")
-                try:
-                    build_kept_wav(path, edited, deleted_ranges, SAMPLE_RATE, 200)
-                except Exception:
-                    log.exception("failed to build edited WAV")
-                    if session != self.session:
-                        return
-                    self._finish(session)
-                    self.flash_state("error")
-                    if self.cfg["feedback"]["notifications"]:
-                        notify("GigaAM: ошибка", "Не удалось собрать аудио", "dialog-error", 4000)
-                    if self.cfg["feedback"]["sounds"]:
-                        play("error")
-                    return
-                if session != self.session:
-                    return  # cancelled while building the edited WAV
-                if (not edited.exists() or edited.stat().st_size < 2000
-                        or wav_duration(edited) < 0.1):
-                    self._finish(session)
-                    self.flash_state("empty")
-                    if self.cfg["feedback"]["notifications"]:
-                        notify("GigaAM", "Ничего не распознано", "dialog-warning")
-                    if self.cfg["feedback"]["sounds"]:
-                        play("error")
-                    return
-                if peak_level(edited) < threshold:
-                    self._finish(session)
-                    self.flash_state("silent")
-                    if self.cfg["feedback"]["notifications"]:
-                        notify(
-                            "Микрофон молчит",
-                            "Проверьте источник ввода: Настройки → Звук → Вход",
-                            "dialog-warning",
-                            4000,
-                        )
-                    if self.cfg["feedback"]["sounds"]:
-                        play("error")
-                    return
-                audio_path = edited
-            elif max(self.peak, peak_level(path)) < threshold:
+            if max(self.peak, peak_level(path)) < threshold:
                 self._finish(session)
                 self.flash_state("silent")
                 if self.cfg["feedback"]["notifications"]:
@@ -561,7 +546,7 @@ class Daemon:
                     play("error")
                 return
             try:
-                text = self.transcribe_path(str(audio_path)).strip()
+                text = self.transcribe_path(str(path)).strip()
             except Exception:
                 log.exception("transcription failed")
                 if session != self.session:
@@ -594,8 +579,6 @@ class Daemon:
                 self.audio_path = None
             if path is not None:
                 path.unlink(missing_ok=True)
-            if edited is not None:
-                edited.unlink(missing_ok=True)
 
     def cancel(self) -> str:
         """Stop the session, drop audio and text; never insert or touch the clipboard."""
@@ -609,6 +592,13 @@ class Daemon:
             reader, self.reader = self.reader, None
             path, self.audio_path = self.audio_path, None
             self.peak = 0
+            self.stream = None
+            self._base_text = ""
+            self._replay_skip = 0
+            self._undo_used = False
+            self._published_text = ""
+            self._recent_pcm.clear()
+            self._recent_bytes = 0
             self._publish("idle", "", self.session)
             self._stop_ffmpeg(proc)
             if reader is not None:

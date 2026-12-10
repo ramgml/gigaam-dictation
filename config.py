@@ -43,30 +43,6 @@ SPECS: dict[str, dict[str, dict[str, Any]]] = {
         "source": {"type": "str", "default": "default", "non_empty": True},
         "max_seconds": {"type": "int", "default": 180, "min": 5, "max": 600},
         "silence_threshold": {"type": "int", "default": 50, "min": 0, "max": 32767},
-        "phrase_pause_ms": {"type": "int", "default": 800, "min": 300, "max": 3000},
-        "phrase_rms_threshold": {
-            "type": "int",
-            "default": 300,
-            "min": 0,
-            "max": 32767,
-        },
-        "phrase_noise_ratio": {
-            "type": "float",
-            "default": 2.5,
-            "min": 1.2,
-            "max": 10.0,
-        },
-        "phrase_split": {
-            "type": "str",
-            "default": "punctuation",
-            "choices": ("punctuation", "pause"),
-        },
-        "phrase_fallback_ms": {
-            "type": "int",
-            "default": 2500,
-            "min": 1000,
-            "max": 6000,
-        },
     },
     "insert": {
         "mode": {

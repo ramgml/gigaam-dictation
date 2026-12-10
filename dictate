@@ -181,7 +181,7 @@ def level_command(argv: list[str]) -> int:
 
     from array import array
 
-    from phrases import level_stats
+    from audio_levels import level_stats
 
     import daemon as daemon_module
 
@@ -206,8 +206,6 @@ def level_command(argv: list[str]) -> int:
     print(f"фон (20-й перцентиль): {floor}")
     print(f"медиана: {round(stats['median'])}")
     print(f"пик: {round(stats['peak'])}")
-    print(f"рекомендуемый phrase_rms_threshold: {floor}")
-    print(f"рекомендуемый phrase_noise_ratio: {cfg['audio']['phrase_noise_ratio']}")
     return 0
 
 

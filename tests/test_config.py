@@ -134,36 +134,11 @@ class ConfigTest(unittest.TestCase):
                     config.set_user_value("insert.clipboard_delay", raw, self.path)
                 self.assertFalse(self.path.exists())
 
-    def test_phrase_noise_ratio_default_and_bounds(self):
+    def test_legacy_phrase_keys_are_optional(self):
         cfg = config.load_config(self.path)
-        self.assertEqual(cfg["audio"]["phrase_noise_ratio"], 2.5)
-        write_text(self.path, "[audio]\nphrase_noise_ratio = 1.2\n")
-        self.assertEqual(config.load_config(self.path)["audio"]["phrase_noise_ratio"], 1.2)
-        for value in ("1.1", "10.1"):
-            with self.subTest(value=value):
-                write_text(self.path, f"[audio]\nphrase_noise_ratio = {value}\n")
-                with self.assertRaises(config.ConfigError):
-                    config.load_config(self.path)
-        write_text(self.path, "[audio]\nphrase_noise_ratio = nan\n")
-        with self.assertRaises(config.ConfigError):
-            config.load_config(self.path)
-
-    def test_phrase_split_and_fallback_bounds(self):
-        cfg = config.load_config(self.path)
-        self.assertEqual(cfg["audio"]["phrase_split"], "punctuation")
-        self.assertEqual(cfg["audio"]["phrase_fallback_ms"], 2500)
-        write_text(self.path, '[audio]\nphrase_split = "pause"\nphrase_fallback_ms = 1000\n')
-        cfg = config.load_config(self.path)
-        self.assertEqual(cfg["audio"]["phrase_split"], "pause")
-        self.assertEqual(cfg["audio"]["phrase_fallback_ms"], 1000)
-        write_text(self.path, '[audio]\nphrase_split = "word"\n')
-        with self.assertRaises(config.ConfigError):
-            config.load_config(self.path)
-        for value in ("999", "6001"):
-            with self.subTest(value=value):
-                write_text(self.path, f"[audio]\nphrase_fallback_ms = {value}\n")
-                with self.assertRaises(config.ConfigError):
-                    config.load_config(self.path)
+        self.assertNotIn("phrase_split", cfg["audio"])
+        write_text(self.path, "[audio]\nsilence_threshold = 60\n")
+        self.assertEqual(config.load_config(self.path)["audio"]["silence_threshold"], 60)
 
     def test_lock_file_is_created_and_released(self):
         if config.fcntl is None:
