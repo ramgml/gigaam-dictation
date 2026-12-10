@@ -4,5 +4,5 @@
   "description": "Индикатор голосового ввода GigaAM и немодальная плашка с распознанными словами.",
   "shell-version": ["46"],
   "settings-schema": "org.gnome.shell.extensions.gigaam-dictation",
-  "version": 15
+  "version": 16
 }

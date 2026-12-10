@@ -329,35 +329,6 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         this._addConfigField('audio.silence_threshold', () => Math.round(silence.value));
         page.add(limits);
 
-        const phrases = new Adw.PreferencesGroup({title: 'Фразы'});
-        const split = this._comboRow(
-            'Граница предложения', 'Предложение заканчивается на . ! ? …',
-            ['По знаку препинания', 'По паузе'],
-            ['punctuation', 'pause'],
-            config.effective.audio.phrase_split);
-        phrases.add(split.row);
-        this._addConfigField('audio.phrase_split', split.value);
-
-        const fallback = this._spinRow(
-            'Страховка по тишине', 'Если знака нет, предложение закрывается после такой тишины',
-            config.effective.audio.phrase_fallback_ms, 1000, 6000, 100);
-        phrases.add(fallback);
-        this._addConfigField('audio.phrase_fallback_ms', () => Math.round(fallback.value));
-
-        const pause = this._spinRow(
-            'Пауза между фразами',
-            'После такой паузы фраза считается завершённой. Действует в режиме «по паузе»',
-            config.effective.audio.phrase_pause_ms, 300, 3000, 50);
-        phrases.add(pause);
-        this._addConfigField('audio.phrase_pause_ms', () => Math.round(pause.value));
-
-        const rms = this._spinRow(
-            'Порог речи (RMS)', 'Ниже этого уровня звук считается тишиной',
-            config.effective.audio.phrase_rms_threshold, 0, 32767, 10);
-        phrases.add(rms);
-        this._addConfigField('audio.phrase_rms_threshold', () => Math.round(rms.value));
-        page.add(phrases);
-
         this._window.add(page);
     }
 
