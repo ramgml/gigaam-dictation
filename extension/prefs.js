@@ -50,13 +50,14 @@ export default class GigaAMPreferences extends ExtensionPreferences {
             this._addAudioPage(config);
             this._addInsertPage(config);
             this._addFeedbackPage(config);
-            this._addApplyPage();
         } else {
             window.add(this._errorPage(error));
         }
 
         this._addKeysPage();
         this._addPlaquePage();
+        if (config)
+            this._addApplyPage();
 
         this._previewProvider = new Gtk.CssProvider();
         Gtk.StyleContext.add_provider_for_display(
@@ -263,10 +264,10 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         const current = config.effective.audio.source;
         const sources = this._readSources();
         if (sources.length > 0) {
-            const labels = ['default — системный микрофон'];
+            const labels = ['Системный микрофон (default)'];
             const values = ['default'];
             for (const source of sources) {
-                labels.push(`${source.name} — ${source.description}`);
+                labels.push(source.label);
                 values.push(source.name);
             }
             if (!values.includes(current)) {
@@ -277,6 +278,20 @@ export default class GigaAMPreferences extends ExtensionPreferences {
                 'Источник', 'default или устройство Pulse/PipeWire',
                 labels, values, current);
             group.add(sourceRow.row);
+
+            const idRow = new Adw.ActionRow({
+                title: 'Полный идентификатор источника',
+                subtitle: sourceRow.value(),
+                subtitle_selectable: true,
+                subtitle_lines: 2,
+            });
+            group.add(idRow);
+            sourceRow.row.tooltip_text = sourceRow.value();
+            sourceRow.row.connect('notify::selected', () => {
+                const value = sourceRow.value();
+                idRow.subtitle = value;
+                sourceRow.row.tooltip_text = value;
+            });
             this._addConfigField('audio.source', sourceRow.value);
         } else {
             const row = new Adw.EntryRow({
@@ -305,6 +320,27 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         this._window.add(page);
     }
 
+    _sourceLabel(item) {
+        const props = item.properties ?? {};
+        const candidates = [
+            props['device.description'],
+            props['node.nick'],
+            props['alsa.card_name'],
+            props['alsa.name'],
+        ];
+        for (const value of candidates) {
+            if (typeof value === 'string' && value.trim() && value.trim() !== '(null)')
+                return value.trim();
+        }
+        if (typeof item.description === 'string' && item.description.trim() &&
+            item.description.trim() !== '(null)')
+            return item.description.trim();
+        return item.name
+            .replace(/^alsa_(input|output)\./, '')
+            .replace(/[._]+/g, ' ')
+            .trim();
+    }
+
     _readSources() {
         try {
             const proc = Gio.Subprocess.new(
@@ -316,13 +352,30 @@ export default class GigaAMPreferences extends ExtensionPreferences {
             const data = JSON.parse(stdout);
             if (!Array.isArray(data))
                 return [];
-            return data
+            const sources = data
                 .filter(item => item && typeof item.name === 'string')
                 .filter(item => !item.name.endsWith('.monitor') && !item.name.includes('.monitor'))
                 .map(item => ({
                     name: item.name,
-                    description: item.description || item.name,
+                    label: this._sourceLabel(item),
+                    profile: item.properties?.['device.profile.name'] ?? '',
                 }));
+            const counts = new Map();
+            for (const source of sources)
+                counts.set(source.label, (counts.get(source.label) ?? 0) + 1);
+            const seen = new Map();
+            for (const source of sources) {
+                if ((counts.get(source.label) ?? 0) < 2)
+                    continue;
+                const base = source.label;
+                const index = (seen.get(base) ?? 0) + 1;
+                seen.set(base, index);
+                const suffix = source.profile
+                    ? `${source.profile}, ${index}`
+                    : `${index}`;
+                source.label = `${base} (${suffix})`;
+            }
+            return sources;
         } catch {
             return [];
         }
