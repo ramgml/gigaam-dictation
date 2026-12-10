@@ -98,7 +98,7 @@ class UndoIntegrationTest(unittest.TestCase):
         finally:
             wav.close()
 
-    def test_undo_during_active_phrase_removes_previous(self):
+    def test_undo_removes_current_phrase_before_previous(self):
         stream = ScriptedStream()
         path, wav = new_wav("undo-active.wav")
         try:
@@ -106,10 +106,10 @@ class UndoIntegrationTest(unittest.TestCase):
             self.feed(wav, stream, 5, 0, "one two")
             self.assertEqual(read_json()["text"], "one two")
             self.assertEqual(self.daemon.undo_phrase(), "deleted")
-            self.assertEqual(read_json()["text"], "two")
-            self.assertTrue(self.daemon.phrases.completed[0].deleted)
-            self.assertIsNotNone(self.daemon.phrases.active)
-            self.assertFalse(self.daemon.phrases.active.deleted)
+            self.assertEqual(read_json()["text"], "one")
+            self.assertFalse(self.daemon.phrases.completed[0].deleted)
+            self.assertTrue(self.daemon.phrases.completed[-1].deleted)
+            self.assertIsNone(self.daemon.phrases.active)
         finally:
             wav.close()
 
@@ -142,16 +142,19 @@ class UndoIntegrationTest(unittest.TestCase):
         finally:
             wav.close()
 
-    def test_undo_keeps_trailing_active_word(self):
+    def test_undo_removes_active_tail_and_keeps_completed(self):
         stream = ScriptedStream()
         path, wav = new_wav("undo-tail.wav")
         try:
             self.feed(wav, stream, 10, PAUSE_CHUNKS, "one")
             self.feed(wav, stream, 10, PAUSE_CHUNKS, "one two")
             self.feed(wav, stream, 3, 0, "one two thr")
+            self.assertEqual(read_json()["text"], "one two thr")
             self.assertEqual(self.daemon.undo_phrase(), "deleted")
-            self.assertEqual(read_json()["text"], "one thr")
-            self.assertIn("thr", read_json()["text"])
+            self.assertEqual(read_json()["text"], "one two")
+            self.assertIsNone(self.daemon.phrases.active)
+            self.assertFalse(self.daemon.phrases.completed[0].deleted)
+            self.assertFalse(self.daemon.phrases.completed[1].deleted)
         finally:
             wav.close()
 
@@ -190,6 +193,30 @@ class UndoIntegrationTest(unittest.TestCase):
             self.assertEqual(read_json()["text"], "")
         finally:
             wav.close()
+
+    def test_two_undos_delete_current_then_previous(self):
+        stream = ScriptedStream()
+        path, wav = new_wav("undo-current-then-previous.wav")
+        try:
+            self.feed(wav, stream, 10, PAUSE_CHUNKS, "one")
+            self.feed(wav, stream, 5, 0, "one two")
+            self.assertEqual(self.daemon.undo_phrase(), "deleted")
+            self.assertEqual(read_json()["text"], "one")
+            self.assertEqual(self.daemon.undo_phrase(), "deleted")
+            self.assertEqual(read_json()["text"], "")
+            self.assertEqual(self.daemon.undo_phrase(), "no_phrase")
+        finally:
+            wav.close()
+
+    def test_empty_current_text_deletes_completed(self):
+        self.daemon.phrases.completed = [Phrase(1, 0, 100, text="one")]
+        self.daemon.phrases.active = Phrase(2, 200, 300, text="")
+        self.daemon.phrases._text_at_start = "one"
+        self.daemon._partial_text = "one"
+        self.daemon._published_text = "one"
+        self.assertEqual(self.daemon.undo_phrase(), "deleted")
+        self.assertTrue(self.daemon.phrases.completed[0].deleted)
+        self.assertEqual(read_json()["text"], "")
 
     def test_undo_when_not_recording(self):
         self.daemon.state = "idle"

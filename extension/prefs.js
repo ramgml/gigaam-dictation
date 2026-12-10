@@ -646,7 +646,7 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         });
         this._addShortcutRow(group, 'cancel-recording', 'Отмена записи');
         this._addShortcutRow(group, 'finish-recording', 'Завершение записи');
-        this._addShortcutRow(group, 'undo-phrase', 'Удалить предыдущую фразу');
+        this._addShortcutRow(group, 'undo-phrase', 'Удалить последнюю фразу');
         page.add(group);
         this._window.add(page);
     }

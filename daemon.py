@@ -402,31 +402,40 @@ class Daemon:
                 return "not_recording"
             session = self.session
             baseline = self._published_text
+            current = self.phrases.delete_current(self._partial_text)
+            if current is not None:
+                visible = self.phrases.visible_text(self._partial_text)
+                if visible != baseline:
+                    self._published_text = visible
+                    self._publish_partial(session, visible)
+                    log.info("undo: deleted current phrase %d (%d..%d)",
+                             current.index, current.start, current.end)
+                    return "deleted"
             deleted = None
-            deleted_current = False
             while True:
                 phrase = self.phrases.delete_last_completed()
                 if phrase is None:
                     break
                 deleted = phrase
-                if self.phrases.visible_text(self._partial_text) != baseline:
+                visible = self.phrases.visible_text(self._partial_text)
+                if visible != baseline:
                     break
                 # The decoder was late: the phrase had no text. Keep deleting
                 # older completed phrases until the visible text changes.
-            if deleted is None:
-                current = self.phrases.delete_current(self._partial_text)
-                if current is not None:
-                    deleted = current
-                    deleted_current = True
+            if deleted is None and current is not None:
+                # The current phrase had no visible text but was still removed.
+                visible = self.phrases.visible_text(self._partial_text)
+                self._published_text = visible
+                self._publish_partial(session, visible)
+                log.info("undo: deleted current phrase %d (%d..%d)",
+                         current.index, current.start, current.end)
+                return "deleted"
             if deleted is None:
                 log.info("undo: no_phrase")
                 return "no_phrase"
             visible = self.phrases.visible_text(self._partial_text)
             self._published_text = visible
             self._publish_partial(session, visible)
-        if deleted_current:
-            log.info("undo: deleted current phrase")
-        else:
             log.info("undo: deleted phrase %d (%d..%d)",
                      deleted.index, deleted.start, deleted.end)
         return "deleted"

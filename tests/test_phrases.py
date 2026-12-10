@@ -329,6 +329,18 @@ class PunctuationSplitTest(unittest.TestCase):
         self.assertEqual(tracker.visible_text("Привет"), "")
         self.assertEqual(tracker.deleted_ranges(), [(phrase.start, phrase.end)])
 
+    def test_delete_current_keeps_completed_phrases(self):
+        tracker = make_punctuation_tracker()
+        feed_with_text(tracker, speech(0.5, amplitude=4000), "", "one.")
+        feed(tracker, silence(0.2), "one.")
+        feed_with_text(tracker, speech(0.5, amplitude=4000), "one.", "one. two")
+        self.assertEqual(len(tracker.completed), 1)
+        phrase = tracker.delete_current("one. two")
+        self.assertIsNotNone(phrase)
+        self.assertFalse(tracker.completed[0].deleted)
+        self.assertTrue(tracker.completed[-1].deleted)
+        self.assertEqual(tracker.deleted_ranges(), [(phrase.start, phrase.end)])
+
     def test_delete_current_without_speech_returns_none(self):
         tracker = make_punctuation_tracker()
         self.assertIsNone(tracker.delete_current(""))

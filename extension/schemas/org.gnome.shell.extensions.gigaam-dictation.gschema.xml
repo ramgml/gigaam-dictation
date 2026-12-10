@@ -14,8 +14,8 @@
     </key>
     <key name="undo-phrase" type="as">
       <default>['BackSpace']</default>
-      <summary>Undo last phrase</summary>
-      <description>Key combination that removes the last completed phrase while recording.</description>
+      <summary>Delete the last phrase</summary>
+      <description>Key combination that deletes the last phrase while recording: the current unfinished sentence, or the previous one when there is no current text.</description>
     </key>
     <key name="plaque-font-size" type="i">
       <default>15</default>
