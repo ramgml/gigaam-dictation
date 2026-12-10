@@ -161,6 +161,8 @@ class Daemon:
             pause_ms=int(self.cfg["audio"].get("phrase_pause_ms", 800)),
             rms_threshold=int(self.cfg["audio"].get("phrase_rms_threshold", 300)),
             noise_ratio=float(self.cfg["audio"].get("phrase_noise_ratio", 2.5)),
+            split=str(self.cfg["audio"].get("phrase_split", "punctuation")),
+            fallback_ms=int(self.cfg["audio"].get("phrase_fallback_ms", 2500)),
         )
 
     # ---------- published state ----------
@@ -362,8 +364,9 @@ class Daemon:
             floor = self.phrases.noise_floor
         for phrase in completed:
             log.info(
-                "phrase %d completed: start=%d end=%d rms_floor=%.0f text_len=%d",
+                "phrase %d completed: start=%d end=%d rms_floor=%.0f text_len=%d text=%r",
                 phrase.index, phrase.start, phrase.end, floor, len(phrase.text),
+                phrase.text[:60],
             )
         waveform = torch.from_numpy(samples.astype(np.float32) / 32768.0)
         try:
@@ -398,25 +401,34 @@ class Daemon:
                 log.info("undo: not_recording")
                 return "not_recording"
             session = self.session
+            baseline = self._published_text
             deleted = None
+            deleted_current = False
             while True:
                 phrase = self.phrases.delete_last_completed()
                 if phrase is None:
                     break
                 deleted = phrase
-                visible = self.phrases.visible_text(self._partial_text)
-                if visible != self._published_text:
+                if self.phrases.visible_text(self._partial_text) != baseline:
                     break
                 # The decoder was late: the phrase had no text. Keep deleting
-                # older phrases until the visible text actually changes.
+                # older completed phrases until the visible text changes.
+            if deleted is None:
+                current = self.phrases.delete_current(self._partial_text)
+                if current is not None:
+                    deleted = current
+                    deleted_current = True
             if deleted is None:
                 log.info("undo: no_phrase")
                 return "no_phrase"
             visible = self.phrases.visible_text(self._partial_text)
             self._published_text = visible
             self._publish_partial(session, visible)
-        log.info("undo: deleted phrase %d (%d..%d)",
-                 deleted.index, deleted.start, deleted.end)
+        if deleted_current:
+            log.info("undo: deleted current phrase")
+        else:
+            log.info("undo: deleted phrase %d (%d..%d)",
+                     deleted.index, deleted.start, deleted.end)
         return "deleted"
 
     def _begin_finalize(self) -> None:

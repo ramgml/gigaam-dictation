@@ -22,6 +22,10 @@ phrase_pause_ms = 800
 phrase_rms_threshold = 300
 # Во сколько раз порог речи выше адаптивного фона, от 1.2 до 10.0.
 phrase_noise_ratio = 2.5
+# Граница фразы: punctuation (по знаку . ! ? …) или pause (по паузе).
+phrase_split = "punctuation"
+# Страховка в режиме punctuation: тишина в миллисекундах, от 1000 до 6000.
+phrase_fallback_ms = 2500
 
 [insert]
 # Способ вставки: paste (буфер обмена и Ctrl+V), type (печать) или clipboard (только буфер).

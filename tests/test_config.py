@@ -148,6 +148,23 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(config.ConfigError):
             config.load_config(self.path)
 
+    def test_phrase_split_and_fallback_bounds(self):
+        cfg = config.load_config(self.path)
+        self.assertEqual(cfg["audio"]["phrase_split"], "punctuation")
+        self.assertEqual(cfg["audio"]["phrase_fallback_ms"], 2500)
+        write_text(self.path, '[audio]\nphrase_split = "pause"\nphrase_fallback_ms = 1000\n')
+        cfg = config.load_config(self.path)
+        self.assertEqual(cfg["audio"]["phrase_split"], "pause")
+        self.assertEqual(cfg["audio"]["phrase_fallback_ms"], 1000)
+        write_text(self.path, '[audio]\nphrase_split = "word"\n')
+        with self.assertRaises(config.ConfigError):
+            config.load_config(self.path)
+        for value in ("999", "6001"):
+            with self.subTest(value=value):
+                write_text(self.path, f"[audio]\nphrase_fallback_ms = {value}\n")
+                with self.assertRaises(config.ConfigError):
+                    config.load_config(self.path)
+
     def test_lock_file_is_created_and_released(self):
         if config.fcntl is None:
             self.skipTest("fcntl is not available on this platform")

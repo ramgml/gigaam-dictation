@@ -61,9 +61,16 @@ class UndoIntegrationTest(unittest.TestCase):
         self.daemon = Daemon()
         self.daemon.cfg["feedback"]["notifications"] = False
         self.daemon.cfg["feedback"]["sounds"] = False
+        self.daemon.cfg["audio"]["phrase_split"] = "pause"
+        self.daemon.phrases = self.daemon._new_phrase_tracker()
         self.daemon.session = 1
         self.daemon.state = "recording"
         self.daemon._publish("recording", "", 1)
+
+    def use_split(self, mode: str, fallback_ms: int = 2500) -> None:
+        self.daemon.cfg["audio"]["phrase_split"] = mode
+        self.daemon.cfg["audio"]["phrase_fallback_ms"] = fallback_ms
+        self.daemon.phrases = self.daemon._new_phrase_tracker()
 
     def tearDown(self):
         for path in daemon_module.RUNTIME_DIR.glob("*.wav"):
@@ -110,7 +117,7 @@ class UndoIntegrationTest(unittest.TestCase):
         stream = ScriptedStream()
         path, wav = new_wav("undo-none.wav")
         try:
-            self.feed(wav, stream, 5, 0, "word")
+            self.feed(wav, stream, 0, 5, "")
             before = read_json()["text"]
             self.assertEqual(self.daemon.undo_phrase(), "no_phrase")
             self.assertEqual(read_json()["text"], before)
@@ -156,6 +163,33 @@ class UndoIntegrationTest(unittest.TestCase):
         self.daemon._publish_partial(1, "stale")
         self.assertEqual(read_json()["text"], "fresh")
         self.assertEqual(read_json()["session"], 2)
+
+    def test_undo_removes_second_sentence_in_punctuation_mode(self):
+        self.use_split("punctuation")
+        stream = ScriptedStream()
+        path, wav = new_wav("undo-punct-two.wav")
+        try:
+            self.feed(wav, stream, 10, 0, "one.")
+            self.feed(wav, stream, 10, 0, "one. two.")
+            self.assertEqual(len(self.daemon.phrases.completed), 2)
+            self.assertEqual(read_json()["text"], "one. two.")
+            self.assertEqual(self.daemon.undo_phrase(), "deleted")
+            self.assertEqual(read_json()["text"], "one.")
+        finally:
+            wav.close()
+
+    def test_undo_removes_current_sentence_in_punctuation_mode(self):
+        self.use_split("punctuation")
+        stream = ScriptedStream()
+        path, wav = new_wav("undo-punct-current.wav")
+        try:
+            self.feed(wav, stream, 5, 0, "word")
+            self.assertEqual(self.daemon.phrases.completed, [])
+            self.assertIsNotNone(self.daemon.phrases.active)
+            self.assertEqual(self.daemon.undo_phrase(), "deleted")
+            self.assertEqual(read_json()["text"], "")
+        finally:
+            wav.close()
 
     def test_undo_when_not_recording(self):
         self.daemon.state = "idle"

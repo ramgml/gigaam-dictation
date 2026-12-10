@@ -18,6 +18,8 @@ from typing import Iterable, Sequence
 HISTORY_MS = 3000
 MIN_HISTORY_MS = 500
 NOISE_PERCENTILE = 0.20
+SENTENCE_END = ".!?…"
+TRAILING_CHARS = " \t\n\r\"'»“”)]}"
 
 
 @dataclass
@@ -83,12 +85,17 @@ class PhraseTracker:
         pause_ms: int = 800,
         rms_threshold: int = 300,
         noise_ratio: float = 2.5,
+        split: str = "punctuation",
+        fallback_ms: int = 2500,
     ) -> None:
         self.sample_rate = sample_rate
         self.pause_ms = pause_ms
         self.rms_threshold = rms_threshold
         self.noise_ratio = max(1.0, float(noise_ratio))
+        self.split = split if split in ("punctuation", "pause") else "punctuation"
+        self.fallback_ms = fallback_ms
         self.pause_samples = max(1, round(sample_rate * pause_ms / 1000))
+        self.fallback_samples = max(1, round(sample_rate * fallback_ms / 1000))
         self._window_samples = max(1, round(sample_rate * HISTORY_MS / 1000))
         self._min_history_samples = max(1, round(sample_rate * MIN_HISTORY_MS / 1000))
         self.reset()
@@ -101,6 +108,7 @@ class PhraseTracker:
         self._silence = 0
         self._text_at_start = ""
         self._last_text = ""
+        self._last_speech_end = 0
         self._history: list[tuple[float, int]] = []
         self._history_samples = 0
         self.noise_floor = 0.0
@@ -149,6 +157,14 @@ class PhraseTracker:
     def _phrase_text(self, text: str) -> str:
         return self._suffix_after_common_prefix(self._text_at_start, text).strip()
 
+    @staticmethod
+    def _ends_sentence(text: str) -> bool:
+        stripped = text.rstrip(TRAILING_CHARS)
+        return bool(stripped) and stripped[-1] in SENTENCE_END
+
+    def _closing_end(self) -> int:
+        return max(self.active.start + 1, self._last_speech_end)
+
     def observe(self, samples: Sequence[int], text_before: str) -> list[Phrase]:
         """Observe a chunk, returning phrases completed on this chunk.
 
@@ -163,6 +179,7 @@ class PhraseTracker:
         rms = self._rms(samples)
         text_changed = text_before != self._last_text
         speech = rms >= self._speech_threshold() or text_changed
+        chunk_end = self.position + length
 
         finished: list[Phrase] = []
         if speech:
@@ -170,17 +187,26 @@ class PhraseTracker:
                 self.active = Phrase(
                     index=self._next_index,
                     start=self.position,
-                    end=self.position + length,
+                    end=chunk_end,
                 )
                 self._next_index += 1
                 self._text_at_start = self._last_text
             else:
-                self.active.end = self.position + length
+                self.active.end = chunk_end
+            self._last_speech_end = chunk_end
             self._silence = 0
         elif self.active is not None:
             self._silence += length
-            if self._silence >= self.pause_samples:
-                self._complete_active(text_before, finished)
+
+        if self.active is not None:
+            if self.split == "pause":
+                if not speech and self._silence >= self.pause_samples:
+                    self._complete_active(text_before, finished)
+            else:
+                if self._ends_sentence(self._phrase_text(text_before)):
+                    self._complete_active(text_before, finished)
+                elif not speech and self._silence >= self.fallback_samples:
+                    self._complete_active(text_before, finished)
 
         self._remember(rms, length)
         self._last_text = text_before
@@ -190,6 +216,7 @@ class PhraseTracker:
     def _complete_active(self, text: str, finished: list[Phrase]) -> None:
         if self.active is None:
             return
+        self.active.end = self._closing_end()
         self.active.text = self._phrase_text(text)
         finished.append(self.active)
         self.completed.append(self.active)
@@ -198,11 +225,31 @@ class PhraseTracker:
         self._text_at_start = ""
 
     def finish(self, text: str) -> Phrase | None:
-        """Finish the active phrase at the current position."""
+        """Finish the active phrase; punctuation mode stops at the last speech."""
         if self.active is None:
             return None
-        self.active.end = self.position
+        if self.split == "pause":
+            self.active.end = self.position
+        else:
+            self.active.end = self._closing_end()
         self.active.text = self._phrase_text(text)
+        phrase = self.active
+        self.completed.append(phrase)
+        self.active = None
+        self._silence = 0
+        self._text_at_start = ""
+        return phrase
+
+    def delete_current(self, text: str) -> Phrase | None:
+        """Close and delete the current unfinished sentence, if it has text."""
+        if self.active is None:
+            return None
+        phrase_text = self._phrase_text(text)
+        if not phrase_text:
+            return None
+        self.active.end = self._closing_end()
+        self.active.text = phrase_text
+        self.active.deleted = True
         phrase = self.active
         self.completed.append(phrase)
         self.active = None

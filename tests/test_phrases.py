@@ -22,6 +22,13 @@ CHUNK = 1600
 # the ``Adaptive*`` tests that use the default ratio.
 def make_tracker(**kwargs) -> PhraseTracker:
     kwargs.setdefault("noise_ratio", 1.0)
+    kwargs.setdefault("split", "pause")
+    return PhraseTracker(**kwargs)
+
+
+def make_punctuation_tracker(**kwargs) -> PhraseTracker:
+    kwargs.setdefault("noise_ratio", 1.0)
+    kwargs.setdefault("split", "punctuation")
     return PhraseTracker(**kwargs)
 
 
@@ -205,7 +212,7 @@ class AdaptivePhraseTest(unittest.TestCase):
     """Adaptive background estimates for noisy microphones."""
 
     def test_background_then_speech_is_detected_and_closed(self):
-        tracker = PhraseTracker()
+        tracker = PhraseTracker(split="pause")
         feed(tracker, speech(3.0, amplitude=1000), "")
         self.assertAlmostEqual(tracker.noise_floor, 1000, delta=50)
         tracker.completed.clear()
@@ -218,13 +225,13 @@ class AdaptivePhraseTest(unittest.TestCase):
             finished[0].end - finished[0].start, len(speech(0.5, amplitude=4000)))
 
     def test_constant_noise_without_text_does_not_accumulate_text(self):
-        tracker = PhraseTracker()
+        tracker = PhraseTracker(split="pause")
         feed(tracker, speech(3.0, amplitude=1000), "")
         self.assertAlmostEqual(tracker.noise_floor, 1000, delta=50)
         self.assertTrue(all(phrase.text == "" for phrase in tracker.completed))
 
     def test_quiet_microphone_with_growing_text_is_speech(self):
-        tracker = PhraseTracker()
+        tracker = PhraseTracker(split="pause")
         feed(tracker, speech(0.6, amplitude=100), "")
         self.assertEqual(tracker.rms_threshold, 300)
         self.assertAlmostEqual(tracker.noise_floor, 100, delta=10)
@@ -234,7 +241,7 @@ class AdaptivePhraseTest(unittest.TestCase):
         self.assertEqual(finished[0].text, "quiet")
 
     def test_rewritten_text_uses_common_prefix(self):
-        tracker = PhraseTracker()
+        tracker = PhraseTracker(split="pause")
         tracker._last_text = "one two"  # text from previous phrases/silence
         feed_with_text(tracker, speech(1.0, amplitude=4000), "one two", "one two three")
         finished = feed(tracker, speech(0.8, amplitude=1000), "one two three")
@@ -242,7 +249,7 @@ class AdaptivePhraseTest(unittest.TestCase):
         self.assertEqual(finished[0].text, "three")
 
     def test_empty_phrase_is_deleted_first(self):
-        tracker = PhraseTracker()
+        tracker = PhraseTracker(split="pause")
         tracker.completed = [
             Phrase(1, 0, 100, text="one"),
             Phrase(2, 200, 300, text=""),
@@ -261,6 +268,82 @@ class AdaptivePhraseTest(unittest.TestCase):
         high._history_samples = 16000
         high._update_noise_floor()
         self.assertEqual(high._speech_threshold(), 10000.0)
+
+
+class PunctuationSplitTest(unittest.TestCase):
+    """Punctuation mode: a phrase is a sentence."""
+
+    def test_two_sentences_split_by_periods(self):
+        tracker = make_punctuation_tracker()
+        feed_with_text(tracker, speech(1.0, amplitude=4000), "", "Привет.")
+        self.assertEqual(len(tracker.completed), 1)
+        feed(tracker, silence(0.3), "Привет.")
+        feed_with_text(tracker, speech(1.0, amplitude=4000), "Привет.", "Привет. Пока.")
+        self.assertEqual(len(tracker.completed), 2)
+        first, second = tracker.completed
+        self.assertEqual(first.text, "Привет.")
+        self.assertEqual(second.text, "Пока.")
+        self.assertGreaterEqual(second.start, first.end)
+
+    def test_delayed_period_does_not_swallow_next_sentence(self):
+        tracker = make_punctuation_tracker()
+        feed(tracker, speech(1.0, amplitude=4000), "")
+        feed(tracker, silence(0.2), "")
+        feed(tracker, silence(0.1), "Привет.")  # decoder is late
+        self.assertEqual(len(tracker.completed), 1)
+        first = tracker.completed[0]
+        feed_with_text(tracker, speech(0.5, amplitude=4000), "Привет.", "Привет. Пока.")
+        self.assertEqual(len(tracker.completed), 2)
+        self.assertEqual(first.text, "Привет.")
+        self.assertLessEqual(first.end, tracker.completed[1].start)
+
+    def test_comma_and_dash_do_not_close(self):
+        tracker = make_punctuation_tracker()
+        feed_with_text(tracker, speech(1.0, amplitude=4000), "", "Привет, — как дела")
+        feed(tracker, silence(0.3), "Привет, — как дела")
+        self.assertEqual(tracker.completed, [])
+        self.assertIsNotNone(tracker.active)
+
+    def test_fallback_closes_after_long_silence(self):
+        tracker = make_punctuation_tracker(fallback_ms=2500)
+        feed_with_text(tracker, speech(0.5, amplitude=4000), "", "Привет")
+        feed(tracker, silence(3.0), "Привет")
+        self.assertEqual(len(tracker.completed), 1)
+        self.assertEqual(tracker.completed[0].text, "Привет")
+        self.assertEqual(tracker.completed[0].end, len(speech(0.5, amplitude=4000)))
+
+    def test_short_silence_does_not_close(self):
+        tracker = make_punctuation_tracker(fallback_ms=2500)
+        feed_with_text(tracker, speech(0.5, amplitude=4000), "", "Привет")
+        feed(tracker, silence(1.0), "Привет")
+        self.assertEqual(tracker.completed, [])
+        self.assertIsNotNone(tracker.active)
+
+    def test_delete_current_removes_unfinished_sentence(self):
+        tracker = make_punctuation_tracker()
+        feed_with_text(tracker, speech(0.5, amplitude=4000), "", "Привет")
+        self.assertEqual(tracker.visible_text("Привет"), "Привет")
+        phrase = tracker.delete_current("Привет")
+        self.assertIsNotNone(phrase)
+        self.assertTrue(phrase.deleted)
+        self.assertEqual(tracker.visible_text("Привет"), "")
+        self.assertEqual(tracker.deleted_ranges(), [(phrase.start, phrase.end)])
+
+    def test_delete_current_without_speech_returns_none(self):
+        tracker = make_punctuation_tracker()
+        self.assertIsNone(tracker.delete_current(""))
+        feed(tracker, silence(0.5), "")
+        self.assertIsNone(tracker.delete_current(""))
+        self.assertEqual(tracker.completed, [])
+        self.assertIsNone(tracker.active)
+
+    def test_terminators_and_trailing_quotes_close(self):
+        for text in ("Привет!", "Как?", "Ну…", "Он сказал «Привет.»", 'Он сказал "Привет."'):
+            with self.subTest(text=text):
+                tracker = make_punctuation_tracker()
+                feed_with_text(tracker, speech(0.5, amplitude=4000), "", text)
+                self.assertEqual(len(tracker.completed), 1, text)
+                self.assertEqual(tracker.completed[0].text, text)
 
 
 class LevelStatsTest(unittest.TestCase):

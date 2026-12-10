@@ -56,6 +56,17 @@ SPECS: dict[str, dict[str, dict[str, Any]]] = {
             "min": 1.2,
             "max": 10.0,
         },
+        "phrase_split": {
+            "type": "str",
+            "default": "punctuation",
+            "choices": ("punctuation", "pause"),
+        },
+        "phrase_fallback_ms": {
+            "type": "int",
+            "default": 2500,
+            "min": 1000,
+            "max": 6000,
+        },
     },
     "insert": {
         "mode": {
