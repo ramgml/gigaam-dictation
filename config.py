@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
+import math
 import os
 import tempfile
 import tomllib
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-Unix platforms
+    fcntl = None
 
 APP = "gigaam-dictation"
 CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
@@ -97,6 +104,8 @@ def _check_value(path: Path, section: str, key: str, spec: dict[str, Any], value
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ConfigError(f"{path}: {full} must be a number, got {_type_name(value)}")
         value = float(value)
+        if not math.isfinite(value):
+            raise ConfigError(f"{path}: {full} must be a finite number, got {value!r}")
     elif kind == "str":
         if not isinstance(value, str):
             raise ConfigError(f"{path}: {full} must be a string, got {_type_name(value)}")
@@ -195,8 +204,8 @@ def serialize_toml(user: dict[str, dict[str, Any]]) -> str:
 def save_user_config(user: dict[str, dict[str, Any]], path: Path | None = None) -> None:
     """Validate and atomically replace the user config file."""
     path = Path(path) if path is not None else CONFIG_PATH
-    _validate_table(path, user)
-    text = serialize_toml(user)
+    validated = _validate_table(path, user)
+    text = serialize_toml(validated)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
@@ -213,6 +222,29 @@ def save_user_config(user: dict[str, dict[str, Any]], path: Path | None = None) 
         except OSError:
             pass
         raise
+
+
+@contextlib.contextmanager
+def _config_lock(path: Path):
+    """Serialize read-modify-write cycles across processes.
+
+    The lock lives in ``<config>.lock`` and is intentionally kept on disk.
+    On platforms without :mod:`fcntl` this degrades to a no-op.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(path.name + ".lock")
+    handle = open(lock_path, "a+", encoding="utf-8")
+    try:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        if fcntl is not None:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        handle.close()
 
 
 def parse_cli_value(key: str, raw: str) -> Any:
@@ -243,14 +275,16 @@ def set_user_value(key: str, raw: str, path: Path | None = None) -> dict[str, di
     try:
         section, _, name = key.partition(".")
         spec = key_spec(key)
-        value = _check_value(path, section, name, spec, parse_cli_value(key, raw))
-        user = load_user_config(path)
+        value = parse_cli_value(key, raw)
+        with _config_lock(path):
+            checked = _check_value(path, section, name, spec, value)
+            user = load_user_config(path)
+            user.setdefault(section, {})[name] = checked
+            save_user_config(user, path)
     except ConfigError as exc:
         if str(path) in str(exc):
             raise
         raise ConfigError(f"{path}: {exc}") from exc
-    user.setdefault(section, {})[name] = value
-    save_user_config(user, path)
     return user
 
 
@@ -274,14 +308,15 @@ def write_user_json(data: dict[str, Any], path: Path | None = None) -> dict[str,
     if not isinstance(data, dict):
         raise ConfigError("JSON config must be an object")
     path = Path(path) if path is not None else CONFIG_PATH
-    user = load_user_config(path)
-    try:
-        merged = _deep_merge(user, data)
-    except ConfigError as exc:
-        if str(path) in str(exc):
-            raise
-        raise ConfigError(f"{path}: {exc}") from exc
-    save_user_config(merged, path)
+    with _config_lock(path):
+        user = load_user_config(path)
+        try:
+            merged = _deep_merge(user, data)
+        except ConfigError as exc:
+            if str(path) in str(exc):
+                raise
+            raise ConfigError(f"{path}: {exc}") from exc
+        save_user_config(merged, path)
     return merged
 
 

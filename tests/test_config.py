@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -119,6 +120,59 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.parse_cli_value("insert.clipboard_delay", "1.5"), 1.5)
         with self.assertRaises(config.ConfigError):
             config.set_user_value("insert.mode", "typing", self.path)
+
+    def test_integer_float_is_saved_as_float(self):
+        config.write_user_json({"insert": {"clipboard_delay": 1}}, self.path)
+        text = self.path.read_text(encoding="utf-8")
+        self.assertIn("clipboard_delay = 1.0", text)
+        self.assertIsInstance(config.load_user_config(self.path)["insert"]["clipboard_delay"], float)
+
+    def test_non_finite_float_is_rejected(self):
+        for raw in ("nan", "inf", "-inf"):
+            with self.subTest(raw=raw):
+                with self.assertRaises(config.ConfigError):
+                    config.set_user_value("insert.clipboard_delay", raw, self.path)
+                self.assertFalse(self.path.exists())
+
+    def test_lock_file_is_created_and_released(self):
+        if config.fcntl is None:
+            self.skipTest("fcntl is not available on this platform")
+        config.set_user_value("audio.max_seconds", "30", self.path)
+        lock_path = self.path.with_name(self.path.name + ".lock")
+        self.assertTrue(lock_path.exists())
+        handle = open(lock_path, "a+", encoding="utf-8")
+        try:
+            config.fcntl.flock(handle.fileno(), config.fcntl.LOCK_EX | config.fcntl.LOCK_NB)
+            config.fcntl.flock(handle.fileno(), config.fcntl.LOCK_UN)
+        finally:
+            handle.close()
+
+    def test_two_process_sets_keep_both_keys(self):
+        script = (
+            "import sys, time\n"
+            f"sys.path.insert(0, {str(PROJECT)!r})\n"
+            "import config\n"
+            "time.sleep(0.1)\n"
+            "config.set_user_value(sys.argv[1], sys.argv[2])\n"
+        )
+        env = dict(os.environ, XDG_CONFIG_HOME=str(self.root))
+        procs = [
+            subprocess.Popen(
+                [sys.executable, "-c", script, "audio.max_seconds", "30"],
+                cwd=str(PROJECT),
+                env=env,
+            ),
+            subprocess.Popen(
+                [sys.executable, "-c", script, "insert.mode", "clipboard"],
+                cwd=str(PROJECT),
+                env=env,
+            ),
+        ]
+        for proc in procs:
+            self.assertEqual(proc.wait(timeout=20), 0)
+        user = config.load_user_config(self.root / "gigaam-dictation" / "config.toml")
+        self.assertEqual(user["audio"]["max_seconds"], 30)
+        self.assertEqual(user["insert"]["mode"], "clipboard")
 
 
 if __name__ == "__main__":

@@ -79,12 +79,16 @@ Type=simple
 ExecStart=%h/apps/gigaam-dictation/.venv/bin/python %h/apps/gigaam-dictation/daemon.py
 Restart=on-failure
 RestartSec=3
+RestartPreventExitStatus=2
 TimeoutStopSec=10
 Environment=PYTHONUNBUFFERED=1
 
 [Install]
 WantedBy=graphical-session.target
 ```
+
+При неверном конфиге демон завершается с кодом 2, systemd не перезапускает его бесконечно,
+ошибка видна в `journalctl --user -u gigaam-dictate`.
 
 ```bash
 systemctl --user daemon-reload
@@ -184,9 +188,9 @@ systemctl --user restart gigaam-dictate
 - `state` — одно слово: `idle`, `recording`, `transcribing`, `empty`, `silent` или `error`;
 - `state.json` — объект `{"state", "text", "session", "updated"}`.
 
-Оба файла заменяют атомарно через временный файл. Поле `text` содержит завершённые слова текущей
-сессии, поле `session` — номер поколения сессии. Расширение читает `state.json` с опросом 150 мс,
-поэтому плашка не забирает фокус и не мешает вводу.
+Оба файла заменяют атомарно через временный файл. Поле `text` содержит распознанные слова
+текущей сессии, включая хвостовое ещё не завершённое слово, поле `session` — номер поколения сессии.
+Расширение читает `state.json` с опросом 150 мс, поэтому плашка не забирает фокус и не мешает вводу.
 
 Пока идёт запись, reader пишет тот же звук в WAV и передаёт порции в `gigaam.GigaAMStreaming`
 с контекстом 160 мс. Обёртка создаётся вокруг уже загруженной модели, вторая копия модели не грузится.
@@ -288,8 +292,8 @@ gnome-extensions prefs gigaam-dictation@aero
 | `plaque-width-percent` | 65% ширины монитора | 30–100 |
 | `plaque-max-height-percent` | 28% высоты монитора | 10–80 |
 
-Ширина ограничена полями 32 px от краёв монитора. Высота текста автоматическая, но не больше
-максимума; длинный текст прокручивается.
+Ширина ограничена полями по 16 px с каждой стороны, всего 32 px. Высота текста автоматическая,
+но не больше максимума; длинный текст прокручивается.
 
 ## Разработка
 
