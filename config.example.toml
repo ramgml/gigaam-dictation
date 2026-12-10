@@ -1,0 +1,34 @@
+# Пример конфигурации GigaAM Dictation.
+# Скопируйте файл в ~/.config/gigaam-dictation/config.toml и перезапустите демон:
+#   systemctl --user restart gigaam-dictate
+# Значения ниже совпадают со значениями по умолчанию.
+
+[model]
+# Модель GigaAM: v4_rnnt, v4_ctc или multilingual_v2_rnnt.
+name = "v4_rnnt"
+# Устройство: auto, cuda или cpu.
+device = "auto"
+
+[audio]
+# Источник Pulse/PipeWire. default — системный микрофон.
+source = "default"
+# Максимальная длительность записи в секундах, от 5 до 600.
+max_seconds = 180
+# Порог пикового уровня для проверки тишины, от 0 до 32767.
+silence_threshold = 50
+
+[insert]
+# Способ вставки: paste (буфер обмена и Ctrl+V), type (печать) или clipboard (только буфер).
+mode = "paste"
+# Сочетание для вставки: auto, ctrl+v или ctrl+shift+v.
+paste_keys = "auto"
+# Пауза перед вставкой из буфера обмена, от 0 до 5 секунд.
+clipboard_delay = 0.35
+# Добавлять пробел в конец вставленного текста.
+append_space = false
+
+[feedback]
+# Системные уведомления.
+notifications = true
+# Короткие звуки старта и остановки.
+sounds = true

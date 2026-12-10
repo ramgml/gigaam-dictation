@@ -11,12 +11,73 @@ import sys
 import time
 from pathlib import Path
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+try:
+    import config as config_module
+except ImportError:
+    config_module = None
+
 APP = "gigaam-dictation"
 RUNTIME_DIR = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / APP
 SOCK_PATH = RUNTIME_DIR / "daemon.sock"
 STATE_PATH = RUNTIME_DIR / "state"
 STATE_JSON = RUNTIME_DIR / "state.json"
 UNIT = "gigaam-dictate.service"
+
+
+def config_command(argv: list[str]) -> int:
+    if config_module is None:
+        print(
+            "config module not found next to gigaam-dictate.\n"
+            "Install the CLI as a symlink:\n"
+            "  ln -sf <repo>/dictate ~/.local/bin/gigaam-dictate\n"
+            "or copy config.py next to the installed script.",
+            file=sys.stderr,
+        )
+        return 1
+    if not argv:
+        print(
+            "usage: gigaam-dictate config <path|show|check|set|write> ...",
+            file=sys.stderr,
+        )
+        return 2
+    sub = argv[0]
+    try:
+        if sub == "path":
+            print(config_module.CONFIG_PATH)
+        elif sub == "show":
+            data = config_module.snapshot()
+            if "--json" in argv[1:]:
+                print(json.dumps(data, ensure_ascii=False))
+            else:
+                print(config_module.format_effective(data["effective"]))
+        elif sub == "check":
+            config_module.load_config()
+            print("ok")
+        elif sub == "set":
+            if len(argv) != 3:
+                print("usage: gigaam-dictate config set <section.key> <value>", file=sys.stderr)
+                return 2
+            config_module.set_user_value(argv[1], argv[2])
+            print("ok")
+        elif sub == "write":
+            if "--json" not in argv[1:]:
+                print("usage: gigaam-dictate config write --json < partial.json", file=sys.stderr)
+                return 2
+            config_module.write_user_json(json.load(sys.stdin))
+            print("ok")
+        else:
+            print(f"unknown config command: {sub}", file=sys.stderr)
+            return 2
+    except config_module.ConfigError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except (json.JSONDecodeError, OSError) as exc:
+        print(f"config error: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def send(payload: dict, timeout: float = 600.0) -> dict:
@@ -91,6 +152,8 @@ def start_daemon() -> bool:
 
 def main() -> int:
     cmd = sys.argv[1] if len(sys.argv) > 1 else "toggle"
+    if cmd == "config":
+        return config_command(sys.argv[2:])
     if cmd in ("start", "stop", "restart"):
         return subprocess.run(["systemctl", "--user", cmd, UNIT]).returncode
 

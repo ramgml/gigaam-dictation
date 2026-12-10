@@ -38,6 +38,8 @@ gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybinding:/or
 
 - `daemon.py` — демон: запись, потоковое распознавание, вставка текста.
 - `dictate` — CLI и клиент сокета.
+- `config.py` — проверка, загрузка и запись конфигурации.
+- `config.example.toml` — пример конфига со всеми параметрами.
 - `tests/` — smoke-тест и тесты протокола на fake stream.
 - `extension/` — исходники GNOME Shell расширения.
 - `vendor/GigaAM` — сторонняя библиотека GigaAM с одним локальным патчем.
@@ -59,8 +61,10 @@ gnome-extensions enable gigaam-dictation@aero
 python3 -m venv .venv
 .venv/bin/pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
 .venv/bin/pip install -e vendor/GigaAM
-install -m 755 dictate ~/.local/bin/gigaam-dictate
+ln -sf "$PWD/dictate" ~/.local/bin/gigaam-dictate
 ```
+
+CLI должен быть симлинком на `dictate` из репозитория: рядом лежит `config.py`.
 
 Юнит systemd `~/.config/systemd/user/gigaam-dictate.service`:
 
@@ -127,16 +131,47 @@ journalctl --user -u gigaam-dictate -f
 
 ## Настройки
 
-`~/.config/gigaam-dictation/config.toml`:
+Пользовательский файл: `~/.config/gigaam-dictation/config.toml`. Путь учитывает
+`XDG_CONFIG_HOME`.
 
-- `model.name` — `v4_rnnt` (по умолчанию), `v4_ctc`, `multilingual_v2_rnnt` (21 язык).
-- `insert.mode` — `paste` (по умолчанию), `type` (печатать посимвольно), `clipboard` (только в буфер).
-- `insert.paste_keys` — `auto` / `ctrl+v` / `ctrl+shift+v`.
-- `audio.source` — имя источника PipeWire/Pulse, `default` — системный микрофон.
-- `feedback.notifications` — системные уведомления (по умолчанию выключены, состояние показывает виджет).
-- `feedback.sounds` — короткие звуки старта/остановки.
+| Ключ | Тип | По умолчанию | Допустимые значения |
+|---|---|---|---|
+| `model.name` | str | `v4_rnnt` | `v4_rnnt`, `v4_ctc`, `multilingual_v2_rnnt` |
+| `model.device` | str | `auto` | `auto`, `cuda`, `cpu` |
+| `audio.source` | str | `default` | непустая строка: имя источника PipeWire/Pulse |
+| `audio.max_seconds` | int | `180` | 5–600 |
+| `audio.silence_threshold` | int | `50` | 0–32767 |
+| `insert.mode` | str | `paste` | `paste`, `type`, `clipboard` |
+| `insert.paste_keys` | str | `auto` | `auto`, `ctrl+v`, `ctrl+shift+v` |
+| `insert.clipboard_delay` | float | `0.35` | 0–5 |
+| `insert.append_space` | bool | `false` | `true` / `false` |
+| `feedback.notifications` | bool | `true` | `true` / `false` |
+| `feedback.sounds` | bool | `true` | `true` / `false` |
 
-После правки: `systemctl --user restart gigaam-dictate`.
+Неизвестные секции и ключи, неверные типы и значения отклоняются с сообщением и путём к файлу.
+Демон при таком конфиге завершается с ошибкой в stderr.
+
+Команды:
+
+```bash
+gigaam-dictate config path                  # путь к пользовательскому config.toml
+gigaam-dictate config show                  # эффективные значения
+gigaam-dictate config show --json           # path, effective, user
+gigaam-dictate config check                 # ok либо ошибка
+gigaam-dictate config set insert.mode clipboard
+gigaam-dictate config write --json < partial.json
+```
+
+`config set` меняет один ключ и сохраняет остальные пользовательские ключи.
+`config write --json` принимает частичный JSON вида `{"audio": {"max_seconds": 30}}`
+и сохраняет только переданные ключи, не добавляя defaults.
+
+Пример со всеми параметрами: `config.example.toml`. Скопируйте его в
+`~/.config/gigaam-dictation/config.toml` и перезапустите демон:
+
+```bash
+systemctl --user restart gigaam-dictate
+```
 
 ## Как это устроено
 

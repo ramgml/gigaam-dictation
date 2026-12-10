@@ -17,13 +17,12 @@ import subprocess
 import sys
 import threading
 import time
-import tomllib
 import wave
 from pathlib import Path
 
+from config import ConfigError, load_config
+
 APP = "gigaam-dictation"
-CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-CONFIG_PATH = CONFIG_HOME / APP / "config.toml"
 RUNTIME_DIR = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / APP
 SOCK_PATH = RUNTIME_DIR / "daemon.sock"
 PID_PATH = RUNTIME_DIR / "daemon.pid"
@@ -33,26 +32,6 @@ STATE_JSON = RUNTIME_DIR / "state.json"
 SAMPLE_RATE = 16000
 STREAM_CONTEXT_MS = 160
 READ_CHUNK_BYTES = SAMPLE_RATE // 10 * 2  # 100 ms of mono s16le
-
-DEFAULTS = {
-    "model": {"name": "v4_rnnt", "device": "auto"},
-    "audio": {"source": "default", "max_seconds": 180, "silence_threshold": 50},
-    "insert": {"mode": "paste", "append_space": False, "paste_keys": "auto"},
-    "feedback": {"notifications": True, "sounds": True},
-}
-
-
-def load_config() -> dict:
-    cfg = json.loads(json.dumps(DEFAULTS))
-    if CONFIG_PATH.exists():
-        with CONFIG_PATH.open("rb") as fh:
-            data = tomllib.load(fh)
-        for section, values in data.items():
-            if isinstance(values, dict):
-                cfg.setdefault(section, {}).update(values)
-            else:
-                cfg[section] = values
-    return cfg
 
 
 def notify(title: str, body: str = "", icon: str = "audio-input-microphone", timeout: int = 1500) -> None:
@@ -678,7 +657,11 @@ def main() -> int:
         format="%(asctime)s %(levelname)s %(message)s",
         stream=sys.stderr,
     )
-    daemon = Daemon()
+    try:
+        daemon = Daemon()
+    except ConfigError as exc:
+        print(f"gigaam-dictate: {exc}", file=sys.stderr)
+        return 2
 
     def _on_sigterm(_signum, _frame):
         daemon._shutdown_event.set()
