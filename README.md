@@ -145,12 +145,17 @@ journalctl --user -u gigaam-dictate -f
 | `audio.source` | str | `default` | непустая строка: имя источника PipeWire/Pulse |
 | `audio.max_seconds` | int | `180` | 5–600 |
 | `audio.silence_threshold` | int | `50` | 0–32767 |
+| `audio.phrase_pause_ms` | int | `800` | 300–3000 |
+| `audio.phrase_rms_threshold` | int | `300` | 0–32767 |
 | `insert.mode` | str | `paste` | `paste`, `type`, `clipboard` |
 | `insert.paste_keys` | str | `auto` | `auto`, `ctrl+v`, `ctrl+shift+v` |
 | `insert.clipboard_delay` | float | `0.35` | 0–5 |
 | `insert.append_space` | bool | `false` | `true` / `false` |
 | `feedback.notifications` | bool | `true` | `true` / `false` |
 | `feedback.sounds` | bool | `true` | `true` / `false` |
+
+`audio.phrase_pause_ms` — пауза, после которой фраза считается завершённой.
+`audio.phrase_rms_threshold` — порог RMS для определения речи.
 
 Неизвестные секции и ключи, неверные типы и значения отклоняются с сообщением и путём к файлу.
 Демон при таком конфиге завершается с ошибкой в stderr.

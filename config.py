@@ -43,6 +43,13 @@ SPECS: dict[str, dict[str, dict[str, Any]]] = {
         "source": {"type": "str", "default": "default", "non_empty": True},
         "max_seconds": {"type": "int", "default": 180, "min": 5, "max": 600},
         "silence_threshold": {"type": "int", "default": 50, "min": 0, "max": 32767},
+        "phrase_pause_ms": {"type": "int", "default": 800, "min": 300, "max": 3000},
+        "phrase_rms_threshold": {
+            "type": "int",
+            "default": 300,
+            "min": 0,
+            "max": 32767,
+        },
     },
     "insert": {
         "mode": {
