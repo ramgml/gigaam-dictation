@@ -38,6 +38,12 @@ const LABELS = {
 
 const IDLE_PREVIEW = 'Слушаю…';
 const POLL_MS = 150;
+const PLAQUE_DEFAULTS = {fontSize: 15, widthPercent: 65, maxHeightPercent: 28};
+const PLAQUE_SETTING_KEYS = [
+    'plaque-font-size',
+    'plaque-width-percent',
+    'plaque-max-height-percent',
+];
 
 const DictationIndicator = GObject.registerClass(
 class DictationIndicator extends PanelMenu.Button {
@@ -65,6 +71,15 @@ class DictationIndicator extends PanelMenu.Button {
         this._cancelling = false;
 
         this._buildPlaque();
+
+        this._plaqueSettingsSignals = [];
+        if (this._settings) {
+            for (const key of PLAQUE_SETTING_KEYS) {
+                this._plaqueSettingsSignals.push(
+                    this._settings.connect(`changed::${key}`,
+                        () => this._applyPlaqueSettings()));
+            }
+        }
 
         this._stageSignals = [
             global.stage.connect('notify::width', () => this._layoutPlaque()),
@@ -127,6 +142,24 @@ class DictationIndicator extends PanelMenu.Button {
             trackFullscreen: false,
         });
 
+        this._applyPlaqueSettings();
+    }
+
+    _plaqueSettings() {
+        if (!this._settings)
+            return {...PLAQUE_DEFAULTS};
+        return {
+            fontSize: this._settings.get_int('plaque-font-size'),
+            widthPercent: this._settings.get_int('plaque-width-percent'),
+            maxHeightPercent: this._settings.get_int('plaque-max-height-percent'),
+        };
+    }
+
+    _applyPlaqueSettings() {
+        if (!this._label)
+            return;
+        const {fontSize} = this._plaqueSettings();
+        this._label.style = `font-size: ${fontSize}pt;`;
         this._layoutPlaque();
     }
 
@@ -137,14 +170,17 @@ class DictationIndicator extends PanelMenu.Button {
         if (!monitor)
             return;
 
-        const width = Math.round(Math.min(monitor.width * 0.65, 960));
+        const {widthPercent, maxHeightPercent} = this._plaqueSettings();
+        const width = Math.round(Math.min(
+            Math.max(monitor.width * widthPercent / 100, 320),
+            monitor.width - 32));
         const inner = Math.max(200, width - 44);
         this._plaque.set_width(width);
         this._label.set_width(inner);
         this._content.set_width(inner);
 
         const [, labelNatural] = this._label.get_preferred_height(inner);
-        const maxTextHeight = Math.round(monitor.height * 0.28);
+        const maxTextHeight = Math.round(monitor.height * maxHeightPercent / 100);
         const textHeight = Math.max(24, Math.min(labelNatural, maxTextHeight));
         this._scroll.set_height(textHeight);
 
@@ -357,6 +393,13 @@ class DictationIndicator extends PanelMenu.Button {
         this._cancelBindingFailed = false;
         this._finishBindingFailed = false;
 
+        if (this._plaqueSettingsSignals) {
+            if (this._settings) {
+                for (const id of this._plaqueSettingsSignals)
+                    this._settings.disconnect(id);
+            }
+            this._plaqueSettingsSignals = null;
+        }
         if (this._timer) {
             GLib.source_remove(this._timer);
             this._timer = 0;

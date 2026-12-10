@@ -12,5 +12,23 @@
       <summary>Finish recording</summary>
       <description>Key combination that stops the current GigaAM recording and pastes the recognized text.</description>
     </key>
+    <key name="plaque-font-size" type="i">
+      <default>15</default>
+      <range min="10" max="36"/>
+      <summary>Plaque font size</summary>
+      <description>Font size of the live dictation plaque in points.</description>
+    </key>
+    <key name="plaque-width-percent" type="i">
+      <default>65</default>
+      <range min="30" max="100"/>
+      <summary>Plaque width</summary>
+      <description>Plaque width as a percentage of the monitor width.</description>
+    </key>
+    <key name="plaque-max-height-percent" type="i">
+      <default>28</default>
+      <range min="10" max="80"/>
+      <summary>Plaque maximum height</summary>
+      <description>Maximum text height of the plaque as a percentage of the monitor height.</description>
+    </key>
   </schema>
 </schemalist>
