@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.wav
+config.toml
+state
+state.json
+daemon.pid
+daemon.sock
+.DS_Store

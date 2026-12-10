@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Tiny CLI for the GigaAM dictation daemon."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+APP = "gigaam-dictation"
+RUNTIME_DIR = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / APP
+SOCK_PATH = RUNTIME_DIR / "daemon.sock"
+STATE_PATH = RUNTIME_DIR / "state"
+STATE_JSON = RUNTIME_DIR / "state.json"
+UNIT = "gigaam-dictate.service"
+
+
+def send(payload: dict, timeout: float = 600.0) -> dict:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        sock.connect(str(SOCK_PATH))
+        sock.sendall(json.dumps(payload).encode())
+        chunks = []
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return json.loads(b"".join(chunks).decode())
+
+
+def reset_runtime_state() -> None:
+    """Best-effort atomic idle snapshot when the daemon is not running."""
+    if not RUNTIME_DIR.is_dir():
+        return
+    session = 0
+    try:
+        data = json.loads(STATE_JSON.read_text())
+        if isinstance(data, dict) and isinstance(data.get("session"), int):
+            session = data["session"] + 1
+    except (OSError, ValueError):
+        pass
+    payload = {"state": "idle", "text": "", "session": session, "updated": time.time()}
+    try:
+        tmp = STATE_JSON.with_name(STATE_JSON.name + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False))
+        tmp.replace(STATE_JSON)
+    except OSError:
+        pass
+    try:
+        tmp = STATE_PATH.with_name(STATE_PATH.name + ".tmp")
+        tmp.write_text("idle")
+        tmp.replace(STATE_PATH)
+    except OSError:
+        pass
+
+
+def notify(title: str, body: str = "") -> None:
+    subprocess.Popen(
+        ["notify-send", "-a", "GigaAM", "-i", "audio-input-microphone", "-t", "3000", title, body],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def start_daemon() -> bool:
+    if subprocess.run(["systemctl", "--user", "start", UNIT], capture_output=True).returncode == 0:
+        pass
+    else:
+        here = Path(__file__).resolve().parent
+        subprocess.Popen(
+            [str(here / ".venv" / "bin" / "python"), str(here / "daemon.py")],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    for _ in range(300):
+        if SOCK_PATH.exists():
+            try:
+                send({"cmd": "status"}, timeout=1)
+                return True
+            except OSError:
+                pass
+        time.sleep(0.1)
+    return False
+
+
+def main() -> int:
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "toggle"
+    if cmd in ("start", "stop", "restart"):
+        return subprocess.run(["systemctl", "--user", cmd, UNIT]).returncode
+
+    if cmd in ("file", "transcribe"):
+        if len(sys.argv) < 3:
+            print("usage: dictate file <audio-path>", file=sys.stderr)
+            return 2
+        payload = {"cmd": "transcribe", "path": str(Path(sys.argv[2]).expanduser().resolve())}
+    else:
+        payload = {"cmd": cmd}
+
+    if not SOCK_PATH.exists():
+        if cmd == "status":
+            print("not running")
+            return 1
+        if cmd == "cancel":
+            reset_runtime_state()
+            print("idle")
+            return 0
+        notify("GigaAM запускается…", "Первый старт может занять несколько секунд")
+        if not start_daemon():
+            notify("GigaAM не запустился", "Проверьте: systemctl --user status gigaam-dictate")
+            print("daemon failed to start", file=sys.stderr)
+            return 1
+
+    try:
+        response = send(payload)
+    except OSError as exc:
+        notify("GigaAM недоступен", str(exc))
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if not response.get("ok"):
+        notify("GigaAM: ошибка", response.get("error", "unknown"))
+        print(response.get("error", "unknown"), file=sys.stderr)
+        return 1
+
+    print(response.get("result") or response.get("state", "ok"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

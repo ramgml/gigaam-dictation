@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.gigaam-dictation"
+          path="/org/gnome/shell/extensions/gigaam-dictation/">
+    <key name="cancel-recording" type="as">
+      <default>['Escape']</default>
+      <summary>Cancel recording</summary>
+      <description>Key combination that cancels the current GigaAM recording without pasting text.</description>
+    </key>
+    <key name="finish-recording" type="as">
+      <default>['Return']</default>
+      <summary>Finish recording</summary>
+      <description>Key combination that stops the current GigaAM recording and pastes the recognized text.</description>
+    </key>
+  </schema>
+</schemalist>

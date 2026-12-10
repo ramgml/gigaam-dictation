@@ -1,0 +1,17 @@
+.gigaam-plaque {
+    background-color: rgba(24, 24, 27, 0.82);
+    border-radius: 14px;
+    padding: 12px 20px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+}
+
+.gigaam-plaque-label {
+    color: #f6f6f6;
+    font-size: 15pt;
+    font-weight: 500;
+}
+
+.gigaam-plaque-scroll {
+    background-color: transparent;
+}
