@@ -264,35 +264,47 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         const current = config.effective.audio.source;
         const sources = this._readSources();
         if (sources.length > 0) {
-            const labels = ['Системный микрофон (default)'];
-            const values = ['default'];
-            for (const source of sources) {
-                labels.push(source.label);
-                values.push(source.name);
-            }
-            if (!values.includes(current)) {
-                labels.push(current);
-                values.push(current);
-            }
-            const sourceRow = this._comboRow(
-                'Источник', 'default или устройство Pulse/PipeWire',
-                labels, values, current);
-            group.add(sourceRow.row);
+            const choices = [
+                {name: 'default', label: 'Системный микрофон'},
+                ...sources.map(source => ({name: source.name, label: source.label})),
+            ];
+            if (!choices.some(choice => choice.name === current))
+                choices.push({name: current, label: current});
+            let selected = current;
+            const initial = choices.find(choice => choice.name === selected) ?? choices[0];
+            selected = initial.name;
+
+            const sourceRow = new Adw.ActionRow({
+                title: 'Источник',
+                subtitle: initial.label,
+            });
+            const chooseButton = new Gtk.Button({
+                label: 'Выбрать…',
+                valign: Gtk.Align.CENTER,
+            });
+            sourceRow.add_suffix(chooseButton);
+            sourceRow.activatable_widget = chooseButton;
+            sourceRow.tooltip_text = selected;
+            group.add(sourceRow);
 
             const idRow = new Adw.ActionRow({
                 title: 'Полный идентификатор источника',
-                subtitle: sourceRow.value(),
+                subtitle: selected,
                 subtitle_selectable: true,
                 subtitle_lines: 2,
             });
             group.add(idRow);
-            sourceRow.row.tooltip_text = sourceRow.value();
-            sourceRow.row.connect('notify::selected', () => {
-                const value = sourceRow.value();
-                idRow.subtitle = value;
-                sourceRow.row.tooltip_text = value;
+
+            const updateSelection = (name, label) => {
+                selected = name;
+                sourceRow.subtitle = label;
+                sourceRow.tooltip_text = name;
+                idRow.subtitle = name;
+            };
+            chooseButton.connect('clicked', () => {
+                this._openSourcePicker(choices, selected, updateSelection);
             });
-            this._addConfigField('audio.source', sourceRow.value);
+            this._addConfigField('audio.source', () => selected);
         } else {
             const row = new Adw.EntryRow({
                 title: 'Источник',
@@ -318,6 +330,47 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         page.add(limits);
 
         this._window.add(page);
+    }
+
+    _openSourcePicker(choices, selected, onSelect) {
+        const dialog = new Gtk.Dialog({
+            title: 'Источник микрофона',
+            modal: true,
+            transient_for: this._window,
+            default_width: 640,
+            default_height: 460,
+        });
+        dialog.add_button('Закрыть', Gtk.ResponseType.CLOSE);
+        dialog.connect('response', () => dialog.close());
+
+        const list = new Gtk.ListBox({
+            selection_mode: Gtk.SelectionMode.NONE,
+            css_classes: ['boxed-list'],
+        });
+        for (const choice of choices) {
+            const row = new Adw.ActionRow({
+                title: choice.label,
+                subtitle: choice.name,
+            });
+            row.subtitle_lines = 2;
+            row.subtitle_selectable = true;
+            row.activatable = true;
+            if (choice.name === selected)
+                row.add_suffix(new Gtk.Image({icon_name: 'object-select-symbolic'}));
+            row.connect('activated', () => {
+                onSelect(choice.name, choice.label);
+                dialog.close();
+            });
+            list.append(row);
+        }
+
+        const scrolled = new Gtk.ScrolledWindow({
+            vexpand: true,
+            hscrollbar_policy: Gtk.PolicyType.NEVER,
+        });
+        scrolled.set_child(list);
+        dialog.get_content_area().append(scrolled);
+        dialog.present();
     }
 
     _sourceLabel(item) {
