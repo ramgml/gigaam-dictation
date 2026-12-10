@@ -8,6 +8,7 @@ import Clutter from 'gi://Clutter';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const ICONS = {
@@ -47,10 +48,11 @@ const PLAQUE_SETTING_KEYS = [
 
 const DictationIndicator = GObject.registerClass(
 class DictationIndicator extends PanelMenu.Button {
-    _init(settings) {
-        super._init(0.0, 'GigaAM Dictation', true);
+    _init(settings, extension) {
+        super._init(0.0, 'GigaAM Dictation', false);
 
         this._settings = settings;
+        this._extension = extension;
         this._cancelBindingAdded = false;
         this._cancelBindingFailed = false;
         this._finishBindingAdded = false;
@@ -71,6 +73,7 @@ class DictationIndicator extends PanelMenu.Button {
         this._cancelling = false;
 
         this._buildPlaque();
+        this._buildMenu();
 
         this._plaqueSettingsSignals = [];
         if (this._settings) {
@@ -98,8 +101,71 @@ class DictationIndicator extends PanelMenu.Button {
                 this._toggle();
                 return Clutter.EVENT_STOP;
             }
+            if (event.get_button() === 3) {
+                this.menu.toggle();
+                return Clutter.EVENT_STOP;
+            }
             return Clutter.EVENT_PROPAGATE;
         });
+    }
+
+    vfunc_event(event) {
+        if (event.type() === Clutter.EventType.BUTTON_PRESS) {
+            const button = event.get_button();
+            if (button === 1 || button === 3)
+                return Clutter.EVENT_PROPAGATE;
+        }
+        return super.vfunc_event(event);
+    }
+
+    _buildMenu() {
+        this._statusItem = new PopupMenu.PopupMenuItem('');
+        this._statusItem.setSensitive(false);
+        this.menu.addMenuItem(this._statusItem);
+
+        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+
+        this._prefsItem = new PopupMenu.PopupMenuItem('Настройки…');
+        this._prefsItem.connect('activate', () => this._openPreferences());
+        this.menu.addMenuItem(this._prefsItem);
+
+        this._restartItem = new PopupMenu.PopupMenuItem('Перезапустить демон');
+        this._restartItem.connect('activate', () => this._restartDaemon());
+        this.menu.addMenuItem(this._restartItem);
+    }
+
+    _updateMenu(state) {
+        if (this._statusItem)
+            this._statusItem.label.text = LABELS[state] ?? LABELS.idle;
+        if (this._restartItem)
+            this._restartItem.setSensitive(state === 'idle');
+    }
+
+    _openPreferences() {
+        try {
+            if (this._extension && typeof this._extension.openPreferences === 'function') {
+                this._extension.openPreferences();
+                return;
+            }
+        } catch (e) {
+            logError(e, 'GigaAM: failed to open preferences');
+        }
+        try {
+            GLib.spawn_command_line_async(
+                'gnome-extensions prefs gigaam-dictation@aero');
+        } catch (e) {
+            logError(e, 'GigaAM: failed to spawn preferences');
+        }
+    }
+
+    _restartDaemon() {
+        if (this._state !== 'idle')
+            return;
+        try {
+            GLib.spawn_command_line_async(`${this._cli()} restart`);
+        } catch (e) {
+            logError(e, 'GigaAM: failed to restart daemon');
+        }
     }
 
     _buildPlaque() {
@@ -258,6 +324,7 @@ class DictationIndicator extends PanelMenu.Button {
         this._icon.icon_name = ICONS[state] ?? ICONS.idle;
         this._icon.style = COLORS[state] ? `color: ${COLORS[state]};` : '';
         this.accessible_name = LABELS[state] ?? LABELS.idle;
+        this._updateMenu(state);
 
         if (state !== 'recording')
             this._cancelling = false;
@@ -414,6 +481,10 @@ class DictationIndicator extends PanelMenu.Button {
             this._plaque.destroy();
             this._plaque = null;
         }
+        this._statusItem = null;
+        this._prefsItem = null;
+        this._restartItem = null;
+        this._extension = null;
         super.destroy();
     }
 });
@@ -449,7 +520,7 @@ export default class GigaAMDictationExtension extends Extension {
             }
         }
 
-        this._indicator = new DictationIndicator(this._settings);
+        this._indicator = new DictationIndicator(this._settings, this);
         Main.panel.addToStatusArea(this.uuid, this._indicator, 0, 'right');
     }
 
