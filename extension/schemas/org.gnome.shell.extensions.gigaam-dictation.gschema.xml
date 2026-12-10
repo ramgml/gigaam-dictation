@@ -12,6 +12,11 @@
       <summary>Finish recording</summary>
       <description>Key combination that stops the current GigaAM recording and pastes the recognized text.</description>
     </key>
+    <key name="undo-phrase" type="as">
+      <default>['BackSpace']</default>
+      <summary>Undo last phrase</summary>
+      <description>Key combination that removes the last completed phrase while recording.</description>
+    </key>
     <key name="plaque-font-size" type="i">
       <default>15</default>
       <range min="10" max="36"/>

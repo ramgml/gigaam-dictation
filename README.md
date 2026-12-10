@@ -109,9 +109,10 @@ https://github.com/salute-developers/GigaAM. Локальный патч опи�
 2. `Ctrl+Alt+Space` — короткий звук, виджет в панели становится красной точкой. Внизу экрана появляется плашка «Слушаю…».
 3. Говорите. Последнее слово появляется в плашке сразу, как только модель его распознала, и может дописываться по мере речи; итоговый текст по-прежнему распознаётся из WAV. Фокус и ввод в активном поле не меняются.
 4. `Ctrl+Alt+Space` или `Enter` — запись останавливается, демон распознаёт сохранённый WAV и вставляет весь текст через Ctrl+V (в терминалах — Ctrl+Shift+V автоматически). Плашка скрывается. Пока идёт запись, `Enter` не доходит до активного приложения; после остановки работает как обычно.
-5. `Esc` во время записи отменяет сессию. Демон останавливает запись, удаляет аудио и распознанный текст, плашка скрывается. Текст не вставляется, буфер обмена не меняется.
+5. Во время записи `Backspace` удаляет последнюю завершённую фразу. Фраза считается завершённой после паузы; текущая, ещё не завершённая речь не удаляется. Повторные нажатия удаляют фразы по одной с конца. Удалённая фраза не попадает в итоговую вставку.
+6. `Esc` во время записи отменяет сессию. Демон останавливает запись, удаляет аудио и распознанный текст, плашка скрывается. Текст не вставляется, буфер обмена не меняется.
 
-Клик по виджету в панели работает как хоткей. Вне записи `Esc` и `Enter` работают как обычно.
+Клик по виджету в панели работает как хоткей. Вне записи `Esc`, `Enter` и `Backspace` работают как обычно.
 
 Виджет в верхней панели рядом с часами показывает состояние и работает как кнопка:
 
@@ -219,7 +220,7 @@ systemctl --user restart gigaam-dictate
 - **Демон не стартует** — `journalctl --user -u gigaam-dictate -n 50`; чаще всего не хватает VRAM или CUDA-драйвера (при OOM демон сам пробует CPU).
 - **Вставляется не туда** — фокус мог уйти; текст остаётся в буфере обмена, вставьте вручную.
 - **Нужен другой хоткей** — поменяйте в настройках GNOME, команда остаётся `~/.local/bin/gigaam-dictate toggle`.
-- **Демон упал во время записи** — расширение само скрывает плашку и снимает привязки Esc и Enter по мёртвому `daemon.pid`; запустите `systemctl --user restart gigaam-dictate`.
+- **Демон упал во время записи** — расширение само скрывает плашку и снимает привязки Esc, Enter и Backspace по мёртвому `daemon.pid`; запустите `systemctl --user restart gigaam-dictate`.
 
 ## Виджет в панели
 
@@ -245,16 +246,17 @@ systemctl --user restart gigaam-dictate
 Ширина и высота считаются в процентах от монитора, высота текста автоматическая до максимума.
 Плашка не забирает фокус, клики и ввод. Стили лежат в `stylesheet.css` рядом с `extension.js`.
 
-Пока идёт запись, расширение временно регистрирует привязки Shell `cancel-recording` и
-`finish-recording` через `Main.wm.addKeybinding`. Клавиши заданы в схеме
+Пока идёт запись, расширение временно регистрирует привязки Shell `cancel-recording`,
+`finish-recording` и `undo-phrase` через `Main.wm.addKeybinding`. Клавиши заданы в схеме
 `org.gnome.shell.extensions.gigaam-dictation`: ключ `cancel-recording`, по умолчанию `['Escape']`,
-и ключ `finish-recording`, по умолчанию `['Return']`. Схема лежит в папке `schemas/` установленного
-расширения и скомпилирована в `gschemas.compiled`. `Escape` вызывает `gigaam-dictate cancel`,
-`Enter` — `gigaam-dictate toggle`. После stop, cancel, error, disable и destroy расширение вызывает
-`Main.wm.removeKeybinding`, поэтому вне записи `Esc` и `Enter` работают как обычно. Если регистрация
+`finish-recording` — `['Return']`, `undo-phrase` — `['BackSpace']`. Схема лежит в папке `schemas/`
+установленного расширения и скомпилирована в `gschemas.compiled`. `Escape` вызывает
+`gigaam-dictate cancel`, `Enter` — `gigaam-dictate toggle`, `Backspace` — `gigaam-dictate undo`.
+После stop, cancel, error, disable и destroy расширение вызывает `Main.wm.removeKeybinding`,
+поэтому вне записи `Esc`, `Enter` и `Backspace` работают как обычно. Если регистрация
 привязки не удалась, расширение пишет ошибку в журнал и продолжает работу.
 
-Посмотреть или изменить клавишу отмены и завершения:
+Посмотреть или изменить клавиши отмены, завершения и удаления фразы:
 
 ```bash
 gsettings --schemadir ~/.local/share/gnome-shell/extensions/gigaam-dictation@aero/schemas \
@@ -263,6 +265,8 @@ gsettings --schemadir ~/.local/share/gnome-shell/extensions/gigaam-dictation@aer
   set org.gnome.shell.extensions.gigaam-dictation cancel-recording "['<Control>Escape']"
 gsettings --schemadir ~/.local/share/gnome-shell/extensions/gigaam-dictation@aero/schemas \
   get org.gnome.shell.extensions.gigaam-dictation finish-recording
+gsettings --schemadir ~/.local/share/gnome-shell/extensions/gigaam-dictation@aero/schemas \
+  get org.gnome.shell.extensions.gigaam-dictation undo-phrase
 ```
 
 После смены клавиши перезагрузите расширение или Shell: `Alt+F2` → `r` → `Enter`.
@@ -284,7 +288,7 @@ gnome-extensions prefs gigaam-dictation@aero
 Страницы:
 
 - «Модель» — модель и устройство;
-- «Запись» — микрофон (человеческие названия, полный идентификатор отдельной строкой), максимальная длительность и порог тишины;
+- «Запись» — микрофон (человеческие названия, полный идентификатор отдельной строкой), максимальная длительность, порог тишины, пауза между фразами и порог речи (RMS);
 - «Вставка» — режим, сочетание, пауза и пробел;
 - «Обратная связь» — уведомления и звуки;
 - «Клавиши» — отмена и завершение записи;
@@ -302,7 +306,9 @@ gnome-extensions prefs gigaam-dictation@aero
 
 В окне «Клавиши» сочетание задаётся кнопкой «Изменить». Enter и Space можно назначить как
 обычные клавиши. Escape назначается кнопкой «Esc» в диалоге; Esc также закрывает диалог без
-сохранения. «Сбросить» возвращает defaults: `Escape` для отмены и `Return` для завершения.
+сохранения. Повтор сочетания между тремя действиями не допускается: при конфликте окно
+показывает ошибку. «Сбросить» возвращает defaults: `Escape` для отмены, `Return` для завершения
+и `BackSpace` для удаления предыдущей фразы.
 
 Настройки плашки:
 

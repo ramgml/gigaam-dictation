@@ -57,6 +57,8 @@ class DictationIndicator extends PanelMenu.Button {
         this._cancelBindingFailed = false;
         this._finishBindingAdded = false;
         this._finishBindingFailed = false;
+        this._undoBindingAdded = false;
+        this._undoBindingFailed = false;
 
         this._icon = new St.Icon({
             icon_name: ICONS.idle,
@@ -332,6 +334,7 @@ class DictationIndicator extends PanelMenu.Button {
         const recording = state === 'recording';
         this._syncCancelBinding(recording);
         this._syncFinishBinding(recording);
+        this._syncUndoBinding(recording);
     }
 
     _updatePlaque(state, text) {
@@ -419,6 +422,40 @@ class DictationIndicator extends PanelMenu.Button {
         this._finishBindingAdded = false;
     }
 
+    _syncUndoBinding(want) {
+        if (want) {
+            if (this._undoBindingAdded || this._undoBindingFailed)
+                return;
+            try {
+                Main.wm.addKeybinding(
+                    'undo-phrase',
+                    this._settings,
+                    Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+                    Shell.ActionMode.NORMAL,
+                    () => this._undo());
+                this._undoBindingAdded = true;
+                this._undoBindingFailed = false;
+            } catch (e) {
+                this._undoBindingFailed = true;
+                logError(e, 'GigaAM: failed to add undo keybinding');
+            }
+        } else {
+            this._undoBindingFailed = false;
+            this._removeUndoBinding();
+        }
+    }
+
+    _removeUndoBinding() {
+        if (!this._undoBindingAdded)
+            return;
+        try {
+            Main.wm.removeKeybinding('undo-phrase');
+        } catch (e) {
+            logError(e, 'GigaAM: failed to remove undo keybinding');
+        }
+        this._undoBindingAdded = false;
+    }
+
     _cli() {
         return GLib.build_filenamev([GLib.get_home_dir(), '.local', 'bin', 'gigaam-dictate']);
     }
@@ -454,11 +491,25 @@ class DictationIndicator extends PanelMenu.Button {
         }
     }
 
+    _undo() {
+        if (this._cancelling)
+            return;
+        if (this._state !== 'recording')
+            return;
+        try {
+            GLib.spawn_command_line_async(`${this._cli()} undo`);
+        } catch (e) {
+            logError(e, 'GigaAM: failed to run dictate undo');
+        }
+    }
+
     destroy() {
         this._removeCancelBinding();
         this._removeFinishBinding();
+        this._removeUndoBinding();
         this._cancelBindingFailed = false;
         this._finishBindingFailed = false;
+        this._undoBindingFailed = false;
 
         if (this._plaqueSettingsSignals) {
             if (this._settings) {

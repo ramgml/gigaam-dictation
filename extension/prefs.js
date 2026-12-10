@@ -329,6 +329,20 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         this._addConfigField('audio.silence_threshold', () => Math.round(silence.value));
         page.add(limits);
 
+        const phrases = new Adw.PreferencesGroup({title: 'Фразы'});
+        const pause = this._spinRow(
+            'Пауза между фразами', 'После такой паузы фраза считается завершённой',
+            config.effective.audio.phrase_pause_ms, 300, 3000, 50);
+        phrases.add(pause);
+        this._addConfigField('audio.phrase_pause_ms', () => Math.round(pause.value));
+
+        const rms = this._spinRow(
+            'Порог речи (RMS)', 'Ниже этого уровня звук считается тишиной',
+            config.effective.audio.phrase_rms_threshold, 0, 32767, 10);
+        phrases.add(rms);
+        this._addConfigField('audio.phrase_rms_threshold', () => Math.round(rms.value));
+        page.add(phrases);
+
         this._window.add(page);
     }
 
@@ -617,6 +631,7 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         });
         this._addShortcutRow(group, 'cancel-recording', 'Отмена записи');
         this._addShortcutRow(group, 'finish-recording', 'Завершение записи');
+        this._addShortcutRow(group, 'undo-phrase', 'Удалить предыдущую фразу');
         page.add(group);
         this._window.add(page);
     }
@@ -626,14 +641,21 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         return values.length > 0 ? values[0] : '';
     }
 
+    _shortcutKeys() {
+        return ['cancel-recording', 'finish-recording', 'undo-phrase'];
+    }
+
     _setShortcut(key, accelerator) {
-        const other = key === 'cancel-recording' ? 'finish-recording' : 'cancel-recording';
-        if (this._settings.get_strv(other)[0] === accelerator) {
-            this._showError(
-                'Сочетание уже занято',
-                `«${accelerator}» уже назначено другому действию. ` +
-                'Сначала измените его или нажмите «Сбросить».');
-            return false;
+        for (const other of this._shortcutKeys()) {
+            if (other === key)
+                continue;
+            if (this._settings.get_strv(other)[0] === accelerator) {
+                this._showError(
+                    'Сочетание уже занято',
+                    `«${accelerator}» уже назначено другому действию. ` +
+                    'Сначала измените его или нажмите «Сбросить».');
+                return false;
+            }
         }
         this._settings.set_strv(key, [accelerator]);
         return true;
