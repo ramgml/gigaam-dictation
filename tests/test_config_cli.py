@@ -120,6 +120,33 @@ class ConfigCliTest(unittest.TestCase):
         self.assertIn("finite", result.stderr)
         self.assertEqual(self.path.read_text(encoding="utf-8"), original)
 
+    def test_write_json_nan_is_rejected(self):
+        original = "[audio]\nmax_seconds = 30\n"
+        self.write_config(original)
+        result = self.run_config(
+            "write", "--json", input_text='{"insert": {"clipboard_delay": NaN}}'
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("finite", result.stderr)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), original)
+
+    def test_empty_xdg_config_home_uses_home(self):
+        home = self.tmp / "home"
+        home.mkdir()
+        env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME="")
+        result = subprocess.run(
+            [sys.executable, str(PROJECT / "dictate"), "config", "path"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout.strip(),
+            str(home / ".config" / "gigaam-dictation" / "config.toml"),
+        )
+
 
 class DaemonConfigErrorTest(unittest.TestCase):
     def test_invalid_config_exits_before_creating_socket(self):

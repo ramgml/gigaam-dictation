@@ -30,6 +30,7 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         this._previewProvider = null;
         this._cli = this._findCli();
         this._timeout = GLib.find_program_in_path('timeout');
+        this._timeoutKill = this._timeout ? this._timeoutSupportsKill() : false;
 
         let config = null;
         let error = null;
@@ -93,9 +94,22 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         return null;
     }
 
+    _timeoutSupportsKill() {
+        try {
+            const proc = Gio.Subprocess.new(
+                [this._timeout, '--help'],
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
+            const [, stdout, stderr] = proc.communicate_utf8(null, null);
+            return /(^|\s)-k[, ]/.test(`${stdout ?? ''}${stderr ?? ''}`);
+        } catch {
+            return false;
+        }
+    }
+
     _runCli(args, input = null) {
+        const limit = this._timeoutKill ? ['-k', '5', '10'] : ['10'];
         const command = this._timeout
-            ? [this._timeout, '10', this._cli, ...args]
+            ? [this._timeout, ...limit, this._cli, ...args]
             : [this._cli, ...args];
         try {
             const proc = Gio.Subprocess.new(
@@ -415,7 +429,9 @@ export default class GigaAMPreferences extends ExtensionPreferences {
 
         const status = this._runCli(['status']);
         const state = status.stdout.trim();
-        if (!status.ok && state !== 'not running') {
+        const stopped = state === 'not running' ||
+            (state === '' && !status.timedOut);
+        if (!stopped && !status.ok) {
             this._setRestartNotice(true);
             this._showError('Не удалось узнать состояние демона',
                 this._cliError(status, 'gigaam-dictate status завершился с ошибкой'));
@@ -504,6 +520,19 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         return values.length > 0 ? values[0] : '';
     }
 
+    _setShortcut(key, accelerator) {
+        const other = key === 'cancel-recording' ? 'finish-recording' : 'cancel-recording';
+        if (this._settings.get_strv(other)[0] === accelerator) {
+            this._showError(
+                'Сочетание уже занято',
+                `«${accelerator}» уже назначено другому действию. ` +
+                'Сначала измените его или нажмите «Сбросить».');
+            return false;
+        }
+        this._settings.set_strv(key, [accelerator]);
+        return true;
+    }
+
     _addShortcutRow(group, key, title) {
         const row = new Adw.ActionRow({title, subtitle: 'Нажмите «Изменить», чтобы задать сочетание.'});
         const shortcut = new Gtk.ShortcutLabel({
@@ -560,8 +589,8 @@ export default class GigaAMPreferences extends ExtensionPreferences {
             can_focus: false,
         });
         assignEsc.connect('clicked', () => {
-            this._settings.set_strv(key, ['Escape']);
-            dialog.close();
+            if (this._setShortcut(key, 'Escape'))
+                dialog.close();
         });
         const buttonRow = new Gtk.Box({
             orientation: Gtk.Orientation.HORIZONTAL,
@@ -592,7 +621,8 @@ export default class GigaAMPreferences extends ExtensionPreferences {
             const accelerator = Gtk.accelerator_name(keyval, modifiers);
             if (!accelerator)
                 return Gdk.EVENT_PROPAGATE;
-            this._settings.set_strv(key, [accelerator]);
+            if (!this._setShortcut(key, accelerator))
+                return Gdk.EVENT_STOP;
             dialog.close();
             return Gdk.EVENT_STOP;
         });

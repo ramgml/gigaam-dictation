@@ -18,7 +18,7 @@ except ImportError:  # pragma: no cover - non-Unix platforms
     fcntl = None
 
 APP = "gigaam-dictation"
-CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
 CONFIG_PATH = CONFIG_HOME / APP / "config.toml"
 
 

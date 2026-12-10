@@ -129,6 +129,12 @@ def notify(title: str, body: str = "") -> None:
 
 
 def start_daemon() -> bool:
+    if SOCK_PATH.exists():
+        try:
+            send({"cmd": "status"}, timeout=1)
+            return True
+        except OSError:
+            pass
     if subprocess.run(["systemctl", "--user", "start", UNIT], capture_output=True).returncode == 0:
         pass
     else:
@@ -155,7 +161,14 @@ def main() -> int:
     if cmd == "config":
         return config_command(sys.argv[2:])
     if cmd in ("start", "stop", "restart"):
-        return subprocess.run(["systemctl", "--user", cmd, UNIT]).returncode
+        rc = subprocess.run(["systemctl", "--user", cmd, UNIT]).returncode
+        if cmd == "restart" and rc != 0:
+            if start_daemon():
+                print("restarted")
+                return 0
+            print("daemon failed to start", file=sys.stderr)
+            return 1
+        return rc
 
     if cmd in ("file", "transcribe"):
         if len(sys.argv) < 3:
