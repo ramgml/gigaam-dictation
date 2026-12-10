@@ -24,11 +24,12 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         this._settings = this.getSettings();
         this._settingsSignals = [];
         this._configFields = [];
-        this._configNoticeRows = [];
+        this._restartNotice = null;
         this._configEffective = {};
         this._syncingPlaque = false;
         this._previewProvider = null;
         this._cli = this._findCli();
+        this._timeout = GLib.find_program_in_path('timeout');
 
         let config = null;
         let error = null;
@@ -48,6 +49,7 @@ export default class GigaAMPreferences extends ExtensionPreferences {
             this._addAudioPage(config);
             this._addInsertPage(config);
             this._addFeedbackPage(config);
+            this._addApplyPage();
         } else {
             window.add(this._errorPage(error));
         }
@@ -92,29 +94,40 @@ export default class GigaAMPreferences extends ExtensionPreferences {
     }
 
     _runCli(args, input = null) {
+        const command = this._timeout
+            ? [this._timeout, '10', this._cli, ...args]
+            : [this._cli, ...args];
         try {
             const proc = Gio.Subprocess.new(
-                [this._cli, ...args],
+                command,
                 Gio.SubprocessFlags.STDIN_PIPE |
                 Gio.SubprocessFlags.STDOUT_PIPE |
                 Gio.SubprocessFlags.STDERR_PIPE);
             const [, stdout, stderr] = proc.communicate_utf8(input, null);
+            const timedOut = !proc.get_successful() &&
+                proc.get_if_exited() && proc.get_exit_status() === 124;
             return {
                 ok: proc.get_successful(),
+                timedOut,
                 stdout: stdout ?? '',
                 stderr: stderr ?? '',
             };
         } catch (e) {
-            return {ok: false, stdout: '', stderr: e.message ?? String(e)};
+            return {ok: false, timedOut: false, stdout: '', stderr: e.message ?? String(e)};
         }
+    }
+
+    _cliError(result, fallback) {
+        if (result.timedOut)
+            return 'команда не ответила за 10 секунд';
+        return result.stderr.trim() || result.stdout.trim() || fallback;
     }
 
     _loadConfig() {
         const result = this._runCli(['config', 'show', '--json']);
         if (!result.ok) {
-            const detail = result.stderr.trim() || result.stdout.trim() ||
-                'gigaam-dictate config show завершился с ошибкой';
-            throw new Error(detail);
+            throw new Error(this._cliError(
+                result, 'gigaam-dictate config show завершился с ошибкой'));
         }
         let data;
         try {
@@ -172,11 +185,16 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         return new Adw.SpinRow({title, subtitle, adjustment, digits});
     }
 
-    _addSaveGroup(page) {
-        const group = new Adw.PreferencesGroup({title: 'Применение'});
+    _addApplyPage() {
+        const page = new Adw.PreferencesPage({
+            title: 'Применение',
+            icon_name: 'emblem-ok-symbolic',
+        });
+        const group = new Adw.PreferencesGroup({title: 'Применение настроек'});
         const row = new Adw.ActionRow({
             title: 'Сохранить и перезапустить демон',
-            subtitle: 'Настройки демона применяются после перезапуска.',
+            subtitle: 'Настройки модели, записи, вставки и уведомлений применяются после ' +
+                'перезапуска. Если демон остановлен, кнопка запускает его.',
         });
         const button = new Gtk.Button({
             label: 'Сохранить и перезапустить',
@@ -193,9 +211,10 @@ export default class GigaAMPreferences extends ExtensionPreferences {
             visible: false,
         });
         notice.add_css_class('warning');
-        this._configNoticeRows.push(notice);
+        this._restartNotice = notice;
         group.add(notice);
         page.add(group);
+        this._window.add(page);
     }
 
     _addModelPage(config) {
@@ -217,7 +236,6 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         this._addConfigField('model.device', device.value);
 
         page.add(group);
-        this._addSaveGroup(page);
         this._window.add(page);
     }
 
@@ -270,7 +288,6 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         this._addConfigField('audio.silence_threshold', () => Math.round(silence.value));
         page.add(limits);
 
-        this._addSaveGroup(page);
         this._window.add(page);
     }
 
@@ -331,7 +348,6 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         this._addConfigField('insert.append_space', () => space.active);
 
         page.add(group);
-        this._addSaveGroup(page);
         this._window.add(page);
     }
 
@@ -359,7 +375,6 @@ export default class GigaAMPreferences extends ExtensionPreferences {
         this._addConfigField('feedback.sounds', () => sounds.active);
 
         page.add(group);
-        this._addSaveGroup(page);
         this._window.add(page);
     }
 
@@ -388,7 +403,7 @@ export default class GigaAMPreferences extends ExtensionPreferences {
             if (!result.ok) {
                 this._showError(
                     'Не удалось сохранить настройки',
-                    result.stderr.trim() || result.stdout.trim() || 'config write завершился с ошибкой');
+                    this._cliError(result, 'config write завершился с ошибкой'));
                 return;
             }
             for (const [section, values] of Object.entries(patch)) {
@@ -400,10 +415,10 @@ export default class GigaAMPreferences extends ExtensionPreferences {
 
         const status = this._runCli(['status']);
         const state = status.stdout.trim();
-        if (!status.ok) {
+        if (!status.ok && state !== 'not running') {
             this._setRestartNotice(true);
-            this._showError('Не удалось узнать состояние демона', status.stderr.trim() ||
-                status.stdout.trim() || 'gigaam-dictate status завершился с ошибкой');
+            this._showError('Не удалось узнать состояние демона',
+                this._cliError(status, 'gigaam-dictate status завершился с ошибкой'));
             return;
         }
         if (state === 'recording' || state === 'transcribing') {
@@ -445,7 +460,7 @@ export default class GigaAMPreferences extends ExtensionPreferences {
             this._setRestartNotice(true);
             this._showError(
                 'Не удалось перезапустить демон',
-                result.stderr.trim() || result.stdout.trim() || 'gigaam-dictate restart завершился с ошибкой');
+                this._cliError(result, 'gigaam-dictate restart завершился с ошибкой'));
             return;
         }
         this._setRestartNotice(false);
@@ -453,8 +468,8 @@ export default class GigaAMPreferences extends ExtensionPreferences {
     }
 
     _setRestartNotice(visible) {
-        for (const row of this._configNoticeRows)
-            row.visible = visible;
+        if (this._restartNotice)
+            this._restartNotice.visible = visible;
     }
 
     _showError(heading, body) {
@@ -529,16 +544,39 @@ export default class GigaAMPreferences extends ExtensionPreferences {
             label: `Нажмите сочетание для «${title}»`,
             wrap: true,
         });
-        const hint = new Gtk.Label({label: 'Esc закрывает окно без сохранения'});
+        const hint = new Gtk.Label({
+            label: 'Esc закрывает окно без сохранения; кнопка Esc назначает Escape',
+        });
         hint.add_css_class('dim-label');
-        const cancel = new Gtk.Button({label: 'Отмена', halign: Gtk.Align.CENTER});
+        const cancel = new Gtk.Button({
+            label: 'Отмена',
+            halign: Gtk.Align.CENTER,
+            can_focus: false,
+        });
         cancel.connect('clicked', () => dialog.close());
+        const assignEsc = new Gtk.Button({
+            label: 'Esc',
+            halign: Gtk.Align.CENTER,
+            can_focus: false,
+        });
+        assignEsc.connect('clicked', () => {
+            this._settings.set_strv(key, ['Escape']);
+            dialog.close();
+        });
+        const buttonRow = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 8,
+            halign: Gtk.Align.CENTER,
+        });
+        buttonRow.append(assignEsc);
+        buttonRow.append(cancel);
         box.append(label);
         box.append(hint);
-        box.append(cancel);
+        box.append(buttonRow);
         dialog.set_child(box);
 
         const controller = new Gtk.EventControllerKey();
+        controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE);
         controller.connect('key-pressed', (_controller, keyval, _keycode, state) => {
             if (keyval === Gdk.KEY_Escape) {
                 dialog.close();
