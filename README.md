@@ -226,3 +226,10 @@ glib-compile-schemas ~/.local/share/gnome-shell/extensions/gigaam-dictation@aero
 - `tests/smoke_test.py` — загрузка модели и распознавание короткого примера; аудио скачивается автоматически.
 - `tests/test_streaming_protocol.py` — протокол состояния, дедупликация слов и отмена на fake stream, без микрофона и без загрузки модели.
 - `tests/test_paste.py` — окно-приёмник для проверки вставки: запустить, сфокусировать, затем `gigaam-dictate file <audio-path>`.
+
+## Перенос на другие ОС
+
+Готовые задания для агента на целевой машине:
+
+- [Windows](docs/port-windows.md)
+- [macOS](docs/port-macos.md)
