@@ -36,6 +36,18 @@ STREAM_CONTEXT_MS = 160
 READ_CHUNK_BYTES = SAMPLE_RATE // 10 * 2  # 100 ms of mono s16le
 
 
+def recorder_command(source: str, seconds: float) -> list[str]:
+    """ffmpeg command that streams mono s16le at 16 kHz to stdout."""
+    return [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+        "-thread_queue_size", "1024",
+        "-f", "pulse", "-i", source,
+        "-t", str(seconds),
+        "-ar", str(SAMPLE_RATE), "-ac", "1", "-c:a", "pcm_s16le",
+        "-f", "s16le", "pipe:1",
+    ]
+
+
 def notify(title: str, body: str = "", icon: str = "audio-input-microphone", timeout: int = 1500) -> None:
     try:
         subprocess.Popen(
@@ -148,6 +160,7 @@ class Daemon:
             sample_rate=SAMPLE_RATE,
             pause_ms=int(self.cfg["audio"].get("phrase_pause_ms", 800)),
             rms_threshold=int(self.cfg["audio"].get("phrase_rms_threshold", 300)),
+            noise_ratio=float(self.cfg["audio"].get("phrase_noise_ratio", 2.5)),
         )
 
     # ---------- published state ----------
@@ -273,15 +286,8 @@ class Daemon:
         self.audio_path = RUNTIME_DIR / f"rec-{int(time.time() * 1000)}-{session}.wav"
         stream = self._make_stream()
         source = self.cfg["audio"]["source"]
-        max_s = str(int(self.cfg["audio"]["max_seconds"]))
-        cmd = [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-            "-thread_queue_size", "1024",
-            "-f", "pulse", "-i", source,
-            "-t", max_s,
-            "-ar", str(SAMPLE_RATE), "-ac", "1", "-c:a", "pcm_s16le",
-            "-f", "s16le", "pipe:1",
-        ]
+        max_s = int(self.cfg["audio"]["max_seconds"])
+        cmd = recorder_command(source, max_s)
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
@@ -352,7 +358,13 @@ class Daemon:
         if stream is None or self.state != "recording":
             return
         with self.phrase_lock:
-            self.phrases.observe(samples, self._partial_text)
+            completed = self.phrases.observe(samples, self._partial_text)
+            floor = self.phrases.noise_floor
+        for phrase in completed:
+            log.info(
+                "phrase %d completed: start=%d end=%d rms_floor=%.0f text_len=%d",
+                phrase.index, phrase.start, phrase.end, floor, len(phrase.text),
+            )
         waveform = torch.from_numpy(samples.astype(np.float32) / 32768.0)
         try:
             with self.model_lock:
@@ -383,14 +395,28 @@ class Daemon:
     def undo_phrase(self) -> str:
         with self.phrase_lock:
             if self.state != "recording":
+                log.info("undo: not_recording")
                 return "not_recording"
-            phrase = self.phrases.delete_last_completed()
-            if phrase is None:
-                return "no_phrase"
             session = self.session
+            deleted = None
+            while True:
+                phrase = self.phrases.delete_last_completed()
+                if phrase is None:
+                    break
+                deleted = phrase
+                visible = self.phrases.visible_text(self._partial_text)
+                if visible != self._published_text:
+                    break
+                # The decoder was late: the phrase had no text. Keep deleting
+                # older phrases until the visible text actually changes.
+            if deleted is None:
+                log.info("undo: no_phrase")
+                return "no_phrase"
             visible = self.phrases.visible_text(self._partial_text)
             self._published_text = visible
             self._publish_partial(session, visible)
+        log.info("undo: deleted phrase %d (%d..%d)",
+                 deleted.index, deleted.start, deleted.end)
         return "deleted"
 
     def _begin_finalize(self) -> None:

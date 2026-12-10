@@ -156,10 +156,67 @@ def start_daemon() -> bool:
     return False
 
 
+def level_command(argv: list[str]) -> int:
+    """Measure microphone background and print recommended phrase thresholds."""
+    if config_module is None:
+        print("config module not found next to gigaam-dictate.", file=sys.stderr)
+        return 1
+    try:
+        seconds = float(argv[0]) if argv else 3.0
+    except ValueError:
+        print("usage: gigaam-dictate level [seconds 1..30]", file=sys.stderr)
+        return 2
+    if not 1.0 <= seconds <= 30.0:
+        print("seconds must be between 1 and 30", file=sys.stderr)
+        return 2
+
+    if SOCK_PATH.exists():
+        try:
+            response = send({"cmd": "status"}, timeout=3)
+            if response.get("state") == "recording":
+                print("busy")
+                return 1
+        except OSError:
+            pass
+
+    from array import array
+
+    from phrases import level_stats
+
+    import daemon as daemon_module
+
+    cfg = config_module.load_config()
+    command = daemon_module.recorder_command(cfg["audio"]["source"], seconds)
+    try:
+        proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        data = proc.stdout.read() if proc.stdout else b""
+        proc.wait()
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if proc.stdout:
+        proc.stdout.close()
+    if len(data) % 2:
+        data = data[:-1]
+    samples = array("h")
+    samples.frombytes(data)
+
+    stats = level_stats(samples)
+    floor = round(stats["floor"])
+    print(f"фон (20-й перцентиль): {floor}")
+    print(f"медиана: {round(stats['median'])}")
+    print(f"пик: {round(stats['peak'])}")
+    print(f"рекомендуемый phrase_rms_threshold: {floor}")
+    print(f"рекомендуемый phrase_noise_ratio: {cfg['audio']['phrase_noise_ratio']}")
+    return 0
+
+
 def main() -> int:
     cmd = sys.argv[1] if len(sys.argv) > 1 else "toggle"
     if cmd == "config":
         return config_command(sys.argv[2:])
+    if cmd == "level":
+        return level_command(sys.argv[2:])
     if cmd in ("start", "stop", "restart"):
         rc = subprocess.run(["systemctl", "--user", cmd, UNIT]).returncode
         if cmd == "restart" and rc != 0:

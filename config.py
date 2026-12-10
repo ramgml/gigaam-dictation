@@ -50,6 +50,12 @@ SPECS: dict[str, dict[str, dict[str, Any]]] = {
             "min": 0,
             "max": 32767,
         },
+        "phrase_noise_ratio": {
+            "type": "float",
+            "default": 2.5,
+            "min": 1.2,
+            "max": 10.0,
+        },
     },
     "insert": {
         "mode": {

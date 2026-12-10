@@ -20,6 +20,8 @@ silence_threshold = 50
 phrase_pause_ms = 800
 # Порог RMS для определения речи, от 0 до 32767.
 phrase_rms_threshold = 300
+# Во сколько раз порог речи выше адаптивного фона, от 1.2 до 10.0.
+phrase_noise_ratio = 2.5
 
 [insert]
 # Способ вставки: paste (буфер обмена и Ctrl+V), type (печать) или clipboard (только буфер).

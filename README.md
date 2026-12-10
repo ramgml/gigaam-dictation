@@ -128,12 +128,19 @@ https://github.com/salute-developers/GigaAM. Локальный патч опи�
 gigaam-dictate status                 # состояние демона
 gigaam-dictate cancel                 # отменить текущую запись без вставки
 gigaam-dictate undo                   # удалить последнюю завершённую фразу
+gigaam-dictate level 3                # измерить фон микрофона и пороги речи
 gigaam-dictate file recording.ogg     # распознать готовый файл и вставить текст
 systemctl --user restart gigaam-dictate
 journalctl --user -u gigaam-dictate -f
 ```
 
 Симлинк `gigaam-dictate` → `dictate` лежит в `~/.local/bin`.
+
+`gigaam-dictate level [seconds]` записывает 1–30 секунд (по умолчанию 3) с того же источника,
+что и демон, и печатает фон (20-й перцентиль RMS по 100-мс окнам), медиану, пик и рекомендации
+для `audio.phrase_rms_threshold` и `audio.phrase_noise_ratio`. Временный файл не создаётся.
+Если идёт запись, команда печатает `busy`. Чтобы шумный микрофон не мешал удалению фраз,
+поставьте рекомендованный порог: `gigaam-dictate config set audio.phrase_rms_threshold <фон>`.
 
 ## Настройки
 
@@ -149,6 +156,7 @@ journalctl --user -u gigaam-dictate -f
 | `audio.silence_threshold` | int | `50` | 0–32767 |
 | `audio.phrase_pause_ms` | int | `800` | 300–3000 |
 | `audio.phrase_rms_threshold` | int | `300` | 0–32767 |
+| `audio.phrase_noise_ratio` | float | `2.5` | 1.2–10.0 |
 | `insert.mode` | str | `paste` | `paste`, `type`, `clipboard` |
 | `insert.paste_keys` | str | `auto` | `auto`, `ctrl+v`, `ctrl+shift+v` |
 | `insert.clipboard_delay` | float | `0.35` | 0–5 |
@@ -157,7 +165,11 @@ journalctl --user -u gigaam-dictate -f
 | `feedback.sounds` | bool | `true` | `true` / `false` |
 
 `audio.phrase_pause_ms` — пауза, после которой фраза считается завершённой.
-`audio.phrase_rms_threshold` — порог RMS для определения речи.
+`audio.phrase_rms_threshold` — нижняя граница порога речи; основной порог адаптивный и равен
+`max(phrase_rms_threshold, фон * phrase_noise_ratio)`, где фон — 20-й перцентиль RMS за последние
+3 секунды. Порог подстраивается под шум микрофона, поэтому шумный встроенный микрофон больше не
+превращает каждую паузу в бесконечную фразу. `audio.phrase_noise_ratio` — во сколько раз порог
+речи выше фона; значение ниже 1.2 не даёт запаса, выше 10.0 требует очень громкой речи.
 
 Неизвестные секции и ключи, неверные типы и значения отклоняются с сообщением и путём к файлу.
 Демон при таком конфиге завершается с ошибкой в stderr.

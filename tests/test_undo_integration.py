@@ -20,6 +20,7 @@ sys.path.insert(0, str(PROJECT))
 
 import daemon as daemon_module  # noqa: E402
 from daemon import Daemon  # noqa: E402
+from phrases import Phrase  # noqa: E402
 
 daemon_module.RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -159,6 +160,18 @@ class UndoIntegrationTest(unittest.TestCase):
     def test_undo_when_not_recording(self):
         self.daemon.state = "idle"
         self.assertEqual(self.daemon.undo_phrase(), "not_recording")
+
+    def test_undo_skips_empty_phrase_and_removes_previous(self):
+        self.daemon.phrases.completed = [
+            Phrase(1, 0, 100, text="one"),
+            Phrase(2, 200, 300, text=""),
+        ]
+        self.daemon._partial_text = "one"
+        self.daemon._published_text = "one"
+        self.assertEqual(self.daemon.undo_phrase(), "deleted")
+        self.assertTrue(self.daemon.phrases.completed[0].deleted)
+        self.assertTrue(self.daemon.phrases.completed[1].deleted)
+        self.assertEqual(read_json()["text"], "")
 
 
 if __name__ == "__main__":
