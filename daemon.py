@@ -21,6 +21,8 @@ import wave
 from pathlib import Path
 
 from config import ConfigError, load_config
+from audio_edit import build_kept_wav
+from phrases import PhraseTracker
 
 APP = "gigaam-dictation"
 RUNTIME_DIR = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / APP
@@ -136,7 +138,17 @@ class Daemon:
         self.audio_path: Path | None = None
         self.peak = 0
         self._partial_text = ""
+        self.phrase_lock = threading.Lock()
+        self.phrases = self._new_phrase_tracker()
+        self._published_text = ""
         self.model = None
+
+    def _new_phrase_tracker(self) -> PhraseTracker:
+        return PhraseTracker(
+            sample_rate=SAMPLE_RATE,
+            pause_ms=int(self.cfg["audio"].get("phrase_pause_ms", 800)),
+            rms_threshold=int(self.cfg["audio"].get("phrase_rms_threshold", 300)),
+        )
 
     # ---------- published state ----------
     def _write_files(self, state: str, text: str, session: int) -> None:
@@ -254,6 +266,10 @@ class Daemon:
         self.state = "recording"
         self.peak = 0
         self._partial_text = ""
+        with self.phrase_lock:
+            self.phrases.reset()
+            self.phrases = self._new_phrase_tracker()
+            self._published_text = ""
         self.audio_path = RUNTIME_DIR / f"rec-{int(time.time() * 1000)}-{session}.wav"
         stream = self._make_stream()
         source = self.cfg["audio"]["source"]
@@ -335,6 +351,8 @@ class Daemon:
                 self.peak = peak
         if stream is None or self.state != "recording":
             return
+        with self.phrase_lock:
+            self.phrases.observe(samples, self._partial_text)
         waveform = torch.from_numpy(samples.astype(np.float32) / 32768.0)
         try:
             with self.model_lock:
@@ -346,23 +364,46 @@ class Daemon:
         if isinstance(text, dict):
             text = text.get("e2e") or next(iter(text.values()))
         text = text.rstrip("\ufffd").rstrip()
-        if not text or text == self._partial_text:
-            return
-        if (self._partial_text and len(text) < len(self._partial_text)
-                and self._partial_text.startswith(text)):
-            return  # a shorter prefix must not shrink the plaque
-        self._partial_text = text
-        self._publish_partial(session, text)
+        with self.phrase_lock:
+            if not text or text == self._partial_text:
+                return
+            if (self._partial_text and len(text) < len(self._partial_text)
+                    and self._partial_text.startswith(text)):
+                return  # a shorter prefix must not shrink the plaque
+            self._partial_text = text
+            if self.phrases.active is None and not self.phrases.completed:
+                visible = text
+            else:
+                visible = self.phrases.visible_text(text)
+            if visible == self._published_text:
+                return
+            self._published_text = visible
+            self._publish_partial(session, visible)
+
+    def undo_phrase(self) -> str:
+        with self.phrase_lock:
+            if self.state != "recording":
+                return "not_recording"
+            phrase = self.phrases.delete_last_completed()
+            if phrase is None:
+                return "no_phrase"
+            session = self.session
+            visible = self.phrases.visible_text(self._partial_text)
+            self._published_text = visible
+            self._publish_partial(session, visible)
+        return "deleted"
 
     def _begin_finalize(self) -> None:
         session = self.session
         self.state = "transcribing"
+        with self.phrase_lock:
+            deleted_ranges = self.phrases.deleted_ranges()
         self._publish("transcribing", "", session)
         if self.cfg["feedback"]["sounds"]:
             play("stop")
         thread = threading.Thread(
             target=self._finalize_session,
-            args=(session, self.recorder, self.reader, self.audio_path),
+            args=(session, self.recorder, self.reader, self.audio_path, deleted_ranges),
             name=f"gigaam-finalize-{session}",
             daemon=True,
         )
@@ -391,7 +432,9 @@ class Daemon:
         self.state = "idle"
         self._publish("idle", "", session)
 
-    def _finalize_session(self, session: int, proc, reader, path: Path | None) -> None:
+    def _finalize_session(self, session: int, proc, reader, path: Path | None,
+                          deleted_ranges=None) -> None:
+        edited: Path | None = None
         try:
             self._stop_ffmpeg(proc)
             if reader is not None:
@@ -416,7 +459,48 @@ class Daemon:
                     play("error")
                 return
             threshold = int(self.cfg["audio"].get("silence_threshold", 50))
-            if max(self.peak, peak_level(path)) < threshold:
+            audio_path = path
+            if deleted_ranges:
+                edited = path.with_name(path.stem + "-edited.wav")
+                try:
+                    build_kept_wav(path, edited, deleted_ranges, SAMPLE_RATE, 200)
+                except Exception:
+                    log.exception("failed to build edited WAV")
+                    if session != self.session:
+                        return
+                    self._finish(session)
+                    self.flash_state("error")
+                    if self.cfg["feedback"]["notifications"]:
+                        notify("GigaAM: ошибка", "Не удалось собрать аудио", "dialog-error", 4000)
+                    if self.cfg["feedback"]["sounds"]:
+                        play("error")
+                    return
+                if session != self.session:
+                    return  # cancelled while building the edited WAV
+                if (not edited.exists() or edited.stat().st_size < 2000
+                        or wav_duration(edited) < 0.1):
+                    self._finish(session)
+                    self.flash_state("empty")
+                    if self.cfg["feedback"]["notifications"]:
+                        notify("GigaAM", "Ничего не распознано", "dialog-warning")
+                    if self.cfg["feedback"]["sounds"]:
+                        play("error")
+                    return
+                if peak_level(edited) < threshold:
+                    self._finish(session)
+                    self.flash_state("silent")
+                    if self.cfg["feedback"]["notifications"]:
+                        notify(
+                            "Микрофон молчит",
+                            "Проверьте источник ввода: Настройки → Звук → Вход",
+                            "dialog-warning",
+                            4000,
+                        )
+                    if self.cfg["feedback"]["sounds"]:
+                        play("error")
+                    return
+                audio_path = edited
+            elif max(self.peak, peak_level(path)) < threshold:
                 self._finish(session)
                 self.flash_state("silent")
                 if self.cfg["feedback"]["notifications"]:
@@ -430,7 +514,7 @@ class Daemon:
                     play("error")
                 return
             try:
-                text = self.transcribe_path(str(path)).strip()
+                text = self.transcribe_path(str(audio_path)).strip()
             except Exception:
                 log.exception("transcription failed")
                 if session != self.session:
@@ -463,6 +547,8 @@ class Daemon:
                 self.audio_path = None
             if path is not None:
                 path.unlink(missing_ok=True)
+            if edited is not None:
+                edited.unlink(missing_ok=True)
 
     def cancel(self) -> str:
         """Stop the session, drop audio and text; never insert or touch the clipboard."""
@@ -564,6 +650,8 @@ class Daemon:
             return {"ok": True, "result": self.toggle()}
         if cmd == "cancel":
             return {"ok": True, "result": self.cancel()}
+        if cmd == "undo_phrase":
+            return {"ok": True, "result": self.undo_phrase()}
         if cmd == "transcribe":
             path = request.get("path", "")
             if not Path(path).exists():

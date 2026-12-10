@@ -126,6 +126,7 @@ https://github.com/salute-developers/GigaAM. Локальный патч опи�
 ```bash
 gigaam-dictate status                 # состояние демона
 gigaam-dictate cancel                 # отменить текущую запись без вставки
+gigaam-dictate undo                   # удалить последнюю завершённую фразу
 gigaam-dictate file recording.ogg     # распознать готовый файл и вставить текст
 systemctl --user restart gigaam-dictate
 journalctl --user -u gigaam-dictate -f

@@ -174,5 +174,28 @@ class DaemonConfigErrorTest(unittest.TestCase):
         self.assertFalse((runtime / "gigaam-dictation" / "daemon.sock").exists())
 
 
+class UndoCliTest(unittest.TestCase):
+    def test_undo_without_daemon_does_not_start_it(self):
+        tmp = Path(tempfile.mkdtemp(prefix="gigaam-undo-cli-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        runtime = tmp / "runtime"
+        runtime.mkdir()
+        env = dict(
+            os.environ,
+            XDG_CONFIG_HOME=str(tmp),
+            XDG_RUNTIME_DIR=str(runtime),
+        )
+        result = subprocess.run(
+            [sys.executable, str(PROJECT / "dictate"), "undo"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.strip(), "not running")
+        self.assertFalse((runtime / "gigaam-dictation" / "daemon.sock").exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

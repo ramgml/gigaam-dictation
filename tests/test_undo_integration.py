@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Undo integration tests with a fake streaming decoder (no model, no microphone)."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from types import SimpleNamespace
+
+PROJECT = Path(__file__).resolve().parent.parent
+_TMP = tempfile.mkdtemp(prefix="gigaam-undo-test-")
+os.environ["XDG_RUNTIME_DIR"] = _TMP
+os.environ["XDG_CONFIG_HOME"] = _TMP
+sys.path.insert(0, str(PROJECT))
+
+import daemon as daemon_module  # noqa: E402
+from daemon import Daemon  # noqa: E402
+
+daemon_module.RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+
+SPEECH = b"\xe8\x03" * 1600  # 1600 samples of amplitude 1000
+SILENCE = b"\x00\x00" * 1600
+PAUSE_CHUNKS = 8
+
+
+class ScriptedStream:
+    def __init__(self):
+        self._current = ""
+
+    def set_text(self, text: str) -> None:
+        self._current = text
+
+    def transcribe_partial(self, waveform):
+        return {"e2e": SimpleNamespace(text="", words=None)}
+
+    def current_text(self):
+        return {"e2e": self._current, "raw": self._current}
+
+
+def read_json() -> dict:
+    return json.loads(daemon_module.STATE_JSON.read_text())
+
+
+def new_wav(name: str):
+    path = daemon_module.RUNTIME_DIR / name
+    wav = wave.open(str(path), "wb")
+    wav.setnchannels(1)
+    wav.setsampwidth(2)
+    wav.setframerate(daemon_module.SAMPLE_RATE)
+    return path, wav
+
+
+class UndoIntegrationTest(unittest.TestCase):
+    def setUp(self):
+        self.daemon = Daemon()
+        self.daemon.cfg["feedback"]["notifications"] = False
+        self.daemon.cfg["feedback"]["sounds"] = False
+        self.daemon.session = 1
+        self.daemon.state = "recording"
+        self.daemon._publish("recording", "", 1)
+
+    def tearDown(self):
+        for path in daemon_module.RUNTIME_DIR.glob("*.wav"):
+            path.unlink(missing_ok=True)
+
+    def feed(self, wav, stream, speech_chunks: int, silence_chunks: int,
+             text: str | None = None) -> None:
+        if text is not None:
+            stream.set_text(text)
+        for _ in range(speech_chunks):
+            self.daemon._process_chunk(1, wav, SPEECH, stream)
+        for _ in range(silence_chunks):
+            self.daemon._process_chunk(1, wav, SILENCE, stream)
+
+    def test_undo_removes_last_completed_phrase_from_state(self):
+        stream = ScriptedStream()
+        path, wav = new_wav("undo-two.wav")
+        try:
+            self.feed(wav, stream, 10, PAUSE_CHUNKS, "one")
+            self.assertEqual(read_json()["text"], "one")
+            self.feed(wav, stream, 10, PAUSE_CHUNKS, "one two")
+            self.assertEqual(read_json()["text"], "one two")
+            self.assertEqual(self.daemon.undo_phrase(), "deleted")
+            self.assertEqual(read_json()["text"], "one")
+        finally:
+            wav.close()
+
+    def test_undo_during_active_phrase_removes_previous(self):
+        stream = ScriptedStream()
+        path, wav = new_wav("undo-active.wav")
+        try:
+            self.feed(wav, stream, 10, PAUSE_CHUNKS, "one")
+            self.feed(wav, stream, 5, 0, "one two")
+            self.assertEqual(read_json()["text"], "one two")
+            self.assertEqual(self.daemon.undo_phrase(), "deleted")
+            self.assertEqual(read_json()["text"], "two")
+            self.assertTrue(self.daemon.phrases.completed[0].deleted)
+            self.assertIsNotNone(self.daemon.phrases.active)
+            self.assertFalse(self.daemon.phrases.active.deleted)
+        finally:
+            wav.close()
+
+    def test_undo_without_completed_phrase_returns_no_phrase(self):
+        stream = ScriptedStream()
+        path, wav = new_wav("undo-none.wav")
+        try:
+            self.feed(wav, stream, 5, 0, "word")
+            before = read_json()["text"]
+            self.assertEqual(self.daemon.undo_phrase(), "no_phrase")
+            self.assertEqual(read_json()["text"], before)
+        finally:
+            wav.close()
+
+    def test_several_undos_remove_phrases_from_the_end(self):
+        stream = ScriptedStream()
+        path, wav = new_wav("undo-many.wav")
+        try:
+            self.feed(wav, stream, 10, PAUSE_CHUNKS, "one")
+            self.feed(wav, stream, 10, PAUSE_CHUNKS, "one two")
+            self.feed(wav, stream, 10, PAUSE_CHUNKS, "one two three")
+            self.assertEqual(read_json()["text"], "one two three")
+            self.assertEqual(self.daemon.undo_phrase(), "deleted")
+            self.assertEqual(read_json()["text"], "one two")
+            self.assertEqual(self.daemon.undo_phrase(), "deleted")
+            self.assertEqual(read_json()["text"], "one")
+            self.assertEqual(self.daemon.undo_phrase(), "deleted")
+            self.assertEqual(read_json()["text"], "")
+            self.assertEqual(self.daemon.undo_phrase(), "no_phrase")
+        finally:
+            wav.close()
+
+    def test_undo_keeps_trailing_active_word(self):
+        stream = ScriptedStream()
+        path, wav = new_wav("undo-tail.wav")
+        try:
+            self.feed(wav, stream, 10, PAUSE_CHUNKS, "one")
+            self.feed(wav, stream, 10, PAUSE_CHUNKS, "one two")
+            self.feed(wav, stream, 3, 0, "one two thr")
+            self.assertEqual(self.daemon.undo_phrase(), "deleted")
+            self.assertEqual(read_json()["text"], "one thr")
+            self.assertIn("thr", read_json()["text"])
+        finally:
+            wav.close()
+
+    def test_stale_session_cannot_publish_undo(self):
+        self.daemon.session = 2
+        self.daemon.state = "recording"
+        self.daemon.phrases.reset()
+        self.daemon._publish("recording", "fresh", 2)
+        self.daemon._publish_partial(1, "stale")
+        self.assertEqual(read_json()["text"], "fresh")
+        self.assertEqual(read_json()["session"], 2)
+
+    def test_undo_when_not_recording(self):
+        self.daemon.state = "idle"
+        self.assertEqual(self.daemon.undo_phrase(), "not_recording")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -170,7 +170,9 @@ def main() -> int:
             return 1
         return rc
 
-    if cmd in ("file", "transcribe"):
+    if cmd == "undo":
+        payload = {"cmd": "undo_phrase"}
+    elif cmd in ("file", "transcribe"):
         if len(sys.argv) < 3:
             print("usage: dictate file <audio-path>", file=sys.stderr)
             return 2
@@ -179,7 +181,7 @@ def main() -> int:
         payload = {"cmd": cmd}
 
     if not SOCK_PATH.exists():
-        if cmd == "status":
+        if cmd in ("status", "undo"):
             print("not running")
             return 1
         if cmd == "cancel":
