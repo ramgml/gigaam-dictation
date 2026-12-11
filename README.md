@@ -103,6 +103,24 @@ https://github.com/salute-developers/GigaAM. Локальный патч опи�
 
 Код проекта — все права сохранены, лицензия не выбрана. `vendor/GigaAM` — MIT.
 
+## Рабочая копия и установка
+
+Проект разрабатывается в `/work/projects/gigaam-dictation`. Это рабочая копия для правок и коммитов.
+
+Установочная копия живёт отдельно: `/home/aero/apps/gigaam-dictation`. От неё работают
+systemd-юнит `gigaam-dictate`, симлинк `~/.local/bin/gigaam-dictate` и установленное расширение.
+
+Правило обновления:
+
+1. Коммиты и push делайте из рабочей копии.
+2. После push в установочной копии выполните `git pull --ff-only`.
+3. Синхронизируйте файлы расширения в `~/.local/share/gnome-shell/extensions/gigaam-dictation@aero/`.
+4. Перезапустите демон: `systemctl --user restart gigaam-dictate`.
+5. Если менялись `extension.js` или схема, перезапустите GNOME Shell.
+6. После правки схемы выполните `glib-compile-schemas` в установленной копии.
+
+`.venv` в git нет. В рабочей копии окружение создаётся отдельно.
+
 ## Использование
 
 1. Поставьте курсор в поле ввода (чат, браузер, терминал).
